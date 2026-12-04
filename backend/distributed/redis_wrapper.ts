@@ -1,0 +1,210 @@
+import Redis from 'ioredis';
+import type { AreaRecord } from '../pipeline';
+import type { Coords } from '../data_fetcher/sentinel_fetcher';
+import type { Region, RegionTile, RegionTileImages } from '../regions';
+import { bboxesOverlap, type Boundary } from '../legal/boundaries';
+import type { BBox } from '../data_fetcher/sentinel_fetcher';
+import {
+  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT,
+  type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
+} from '../store';
+
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+
+/** Redis implementation of the Store contract — key layout documented in store.ts. */
+export class RedisWatcherState implements Store {
+  private client: Redis;
+
+  constructor(client?: Redis) {
+    this.client = client ?? new Redis(REDIS_URL, {
+      maxRetriesPerRequest: 3,
+      retryStrategy: (times) => Math.min(times * 500, 5000),
+    });
+    this.client.on('connect', () => console.log('[Redis] Connected'));
+    this.client.on('error', (err) => console.error('[Redis] Error:', err.message));
+  }
+
+  async ping() {
+    try { return (await this.client.ping()) === 'PONG'; } catch { return false; }
+  }
+
+  async getAreaHistory(aoi_id: string): Promise<AreaRecord | null> {
+    const data = await this.client.get(`area:${aoi_id}`);
+    return data ? JSON.parse(data) : null;
+  }
+
+  async setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void> {
+    await this.client.set(`area:${aoi_id}`, JSON.stringify(data));
+    console.log(`[Redis] ${aoi_id} → ${data.status}`);
+  }
+
+  // ── Watchlist (the "Active Watchlist" registry) ───────────────────────────
+  async saveWatch(entry: WatchEntry): Promise<void> {
+    await this.client.multi()
+      .set(`watch:${entry.aoi_id}`, JSON.stringify(entry))
+      .sadd('watches', entry.aoi_id)
+      .geoadd('aois', entry.coords.lng, entry.coords.lat, entry.aoi_id)
+      .exec();
+  }
+
+  async getWatch(aoi_id: string): Promise<WatchEntry | null> {
+    const data = await this.client.get(`watch:${aoi_id}`);
+    return data ? JSON.parse(data) : null;
+  }
+
+  async listWatches(): Promise<WatchEntry[]> {
+    const ids = await this.client.smembers('watches');
+    if (!ids.length) return [];
+    const raw = await this.client.mget(ids.map((id) => `watch:${id}`));
+    return raw.filter((r): r is string => !!r).map((r) => JSON.parse(r));
+  }
+
+  async removeWatch(aoi_id: string): Promise<boolean> {
+    const res = await this.client.multi()
+      .del(`watch:${aoi_id}`)
+      .srem('watches', aoi_id)
+      .zrem('aois', aoi_id)
+      .exec();
+    return Number(res?.[0]?.[1] ?? 0) > 0;
+  }
+
+  async watchesNear(coords: Coords, radiusKm: number): Promise<string[]> {
+    return (await this.client.geosearch('aois', 'FROMLONLAT', coords.lng, coords.lat, 'BYRADIUS', radiusKm, 'km')) as string[];
+  }
+
+  // ── Threshold baseline: user:<id>:area:<aoi>:sq_km (CLAUDE.md design) ─────
+  async getLatestArea(userId: string, aoi_id: string): Promise<number | null> {
+    const v = await this.client.get(`user:${userId}:area:${aoi_id}:sq_km`);
+    return v == null ? null : Number(v);
+  }
+
+  async setLatestArea(userId: string, aoi_id: string, sqkm: number): Promise<void> {
+    await this.client.set(`user:${userId}:area:${aoi_id}:sq_km`, String(sqkm));
+  }
+
+  async pushScanSummary(aoi_id: string, s: ScanSummary): Promise<void> {
+    await this.client.multi()
+      .lpush(`history:${aoi_id}`, JSON.stringify(s))
+      .ltrim(`history:${aoi_id}`, 0, HISTORY_LIMIT - 1)
+      .exec();
+  }
+
+  async getScanSummaries(aoi_id: string, limit = HISTORY_LIMIT): Promise<ScanSummary[]> {
+    return (await this.client.lrange(`history:${aoi_id}`, 0, limit - 1)).map((r) => JSON.parse(r));
+  }
+
+  // ── Alert deduplication + feed ─────────────────────────────────────────────
+  async claimAlert(dedupKey: string, ttlSeconds: number): Promise<boolean> {
+    return (await this.client.set(`alert:dedup:${dedupKey}`, '1', 'EX', ttlSeconds, 'NX')) === 'OK';
+  }
+
+  async claimJob(jobId: string, ttlSeconds: number): Promise<boolean> {
+    return (await this.client.set(`job:claim:${jobId}`, '1', 'EX', ttlSeconds, 'NX')) === 'OK';
+  }
+
+  async pushAlert(alert: AlertEvent): Promise<void> {
+    await this.client.multi()
+      .lpush('alerts', JSON.stringify(alert))
+      .ltrim('alerts', 0, ALERTS_LIMIT - 1)
+      .exec();
+  }
+
+  async listAlerts(limit = ALERTS_LIMIT): Promise<AlertEvent[]> {
+    return (await this.client.lrange('alerts', 0, limit - 1)).map((r) => JSON.parse(r));
+  }
+
+  // ── Citizen reports ───────────────────────────────────────────────────────
+  async saveReport(report: CitizenReport, photo: Buffer | null): Promise<void> {
+    const m = this.client.multi()
+      .set(`report:${report.id}`, JSON.stringify(report))
+      .lpush('reports', report.id)
+      .ltrim('reports', 0, REPORTS_LIMIT - 1)
+      .geoadd('reports:geo', report.coords.lng, report.coords.lat, report.id);
+    if (photo && report.photoMime) m.set(`report:${report.id}:photo`, photo).set(`report:${report.id}:mime`, report.photoMime);
+    await m.exec();
+  }
+
+  async listReports(limit = REPORTS_LIMIT): Promise<CitizenReport[]> {
+    const ids = await this.client.lrange('reports', 0, limit - 1);
+    if (!ids.length) return [];
+    const raw = await this.client.mget(ids.map((id) => `report:${id}`));
+    return raw.filter((r): r is string => !!r).map((r) => JSON.parse(r));
+  }
+
+  async getReportPhoto(id: string): Promise<{ data: Buffer; mime: string } | null> {
+    const [data, mime] = await Promise.all([
+      this.client.getBuffer(`report:${id}:photo`),
+      this.client.get(`report:${id}:mime`),
+    ]);
+    return data && mime ? { data, mime } : null;
+  }
+
+  // ── Region scans ──────────────────────────────────────────────────────────
+  async saveRegion(region: Region): Promise<void> {
+    await this.client.multi().set(`region:${region.id}`, JSON.stringify(region)).sadd('regions', region.id).exec();
+  }
+
+  async getRegion(id: string): Promise<Region | null> {
+    const data = await this.client.get(`region:${id}`);
+    return data ? JSON.parse(data) : null;
+  }
+
+  async listRegions(): Promise<Region[]> {
+    const ids = await this.client.smembers('regions');
+    if (!ids.length) return [];
+    const raw = await this.client.mget(ids.map((id) => `region:${id}`));
+    return raw.filter((r): r is string => !!r).map((r) => JSON.parse(r) as Region)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async deleteRegion(id: string): Promise<boolean> {
+    const res = await this.client.multi()
+      .del(`region:${id}`).srem('regions', id)
+      .del(`region:${id}:tiles`, `region:${id}:images`, `region:${id}:promoted`)
+      .exec();
+    return Number(res?.[0]?.[1] ?? 0) > 0;
+  }
+
+  async saveRegionTile(tile: RegionTile, images?: RegionTileImages): Promise<void> {
+    const m = this.client.multi().hset(`region:${tile.regionId}:tiles`, String(tile.index), JSON.stringify(tile));
+    if (images) m.hset(`region:${tile.regionId}:images`, String(tile.index), JSON.stringify(images));
+    await m.exec();
+  }
+
+  async getRegionTiles(id: string): Promise<RegionTile[]> {
+    const all = await this.client.hvals(`region:${id}:tiles`);
+    return all.map((r) => JSON.parse(r) as RegionTile).sort((a, b) => a.index - b.index);
+  }
+
+  async getRegionTileImages(id: string, index: number): Promise<RegionTileImages | null> {
+    const data = await this.client.hget(`region:${id}:images`, String(index));
+    return data ? JSON.parse(data) : null;
+  }
+
+  async incrRegionPromotions(id: string): Promise<number> {
+    return this.client.incr(`region:${id}:promoted`);
+  }
+
+  // ── Legal boundaries ──────────────────────────────────────────────────────
+  async saveBoundary(b: Boundary): Promise<void> {
+    await this.client.multi().set(`boundary:${b.id}`, JSON.stringify(b)).sadd('boundaries', b.id).exec();
+  }
+
+  async listBoundaries(): Promise<Boundary[]> {
+    const ids = await this.client.smembers('boundaries');
+    if (!ids.length) return [];
+    const raw = await this.client.mget(ids.map((id) => `boundary:${id}`));
+    return raw.filter((r): r is string => !!r).map((r) => JSON.parse(r));
+  }
+
+  async deleteBoundary(id: string): Promise<boolean> {
+    const res = await this.client.multi().del(`boundary:${id}`).srem('boundaries', id).exec();
+    return Number(res?.[0]?.[1] ?? 0) > 0;
+  }
+
+  async boundariesIn(bbox: BBox): Promise<Boundary[]> {
+    return (await this.listBoundaries()).filter((b) => bboxesOverlap(b.bbox, bbox));
+  }
+
+  async quit() { await this.client.quit(); }
+}
