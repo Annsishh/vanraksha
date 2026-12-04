@@ -1,0 +1,98 @@
+import { useState } from 'react';
+import { CheckCircle2, HelpCircle, KeyRound, LogOut, ShieldCheck, XCircle } from 'lucide-react';
+import { api, type Verification } from '../lib/api';
+import { setSession, useSession } from '../lib/auth';
+
+const VERDICT_UI: Record<Verification['verdict'], { label: string; color: string; icon: typeof CheckCircle2 }> = {
+  confirmed: { label: 'Confirmed on ground', color: '#0aac23', icon: CheckCircle2 },
+  false_alarm: { label: 'False alarm', color: '#f18a59', icon: XCircle },
+  unsure: { label: 'Could not tell', color: '#9c9c9c', icon: HelpCircle },
+};
+
+export function VerdictTag({ v }: { v: Verification }) {
+  const m = VERDICT_UI[v.verdict];
+  const Icon = m.icon;
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: m.color }} title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}`}>
+      <Icon size={12} />{m.label}
+    </span>
+  );
+}
+
+/** Officer marks an alert (or a citizen report) as confirmed / false alarm after a field visit. */
+export function VerifyActions({ id, kind, verification, onDone, compact }: {
+  id: string; kind: 'alert' | 'report'; verification?: Verification; onDone?: (v: Verification) => void; compact?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [open, setOpen] = useState(false);
+  if (verification) return <VerdictTag v={verification} />;
+
+  const send = async (verdict: Verification['verdict']) => {
+    setBusy(true); setError(null);
+    try {
+      const v = kind === 'alert' ? await api.verifyAlert(id, verdict, note || undefined) : await api.verifyReport(id, verdict, note || undefined);
+      onDone?.(v);
+      setOpen(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally { setBusy(false); }
+  };
+
+  if (!open) {
+    return <button className="btn-ghost border border-white/10" onClick={() => setOpen(true)}><ShieldCheck size={12} /> Verify{compact ? '' : ' in field'}</button>;
+  }
+  return (
+    <div className="space-y-1.5 rounded-lg border border-white/10 bg-black/30 p-2">
+      <input className="input py-1.5 text-xs" placeholder="Field note (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="flex flex-wrap gap-1.5">
+        {(['confirmed', 'false_alarm', 'unsure'] as const).map((v) => {
+          const m = VERDICT_UI[v]; const Icon = m.icon;
+          return (
+            <button key={v} disabled={busy} onClick={() => send(v)} className="btn-ghost border border-white/10" style={{ color: m.color }}>
+              <Icon size={12} />{m.label}
+            </button>
+          );
+        })}
+        <button className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      {error && <p className="text-[11px] text-red-300">{error}{/sign-in/i.test(error) ? ' — use “Officer sign-in” at the top right.' : ''}</p>}
+    </div>
+  );
+}
+
+/** Header control: sign in with the officer PIN (or shows open/dev mode). */
+export function OfficerButton({ mode }: { mode?: 'pin' | 'open' }) {
+  const session = useSession();
+  const [open, setOpen] = useState(false);
+  const [pin, setPin] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  if (mode === 'open') {
+    return <span className="chip" title="OFFICER_PIN is not set on the server — every visitor can verify and delete. Set it in .env for production."><KeyRound size={11} /> Open mode</span>;
+  }
+  if (session) {
+    return (
+      <button className="chip hover:border-white/25" onClick={() => setSession(null)} title={`Signed in until ${new Date(session.expiresAt).toLocaleString()}`}>
+        <ShieldCheck size={11} className="text-emerald-400" /> Officer <LogOut size={11} />
+      </button>
+    );
+  }
+  return (
+    <div className="relative">
+      <button className="chip hover:border-white/25" onClick={() => setOpen((v) => !v)}><KeyRound size={11} /> Officer sign-in</button>
+      {open && (
+        <form className="absolute right-0 top-8 w-56 glass p-3 space-y-2 z-[1100]" onSubmit={async (e) => {
+          e.preventDefault(); setError(null);
+          try { const r = await api.login(pin); setSession({ token: r.token, expiresAt: r.expiresAt }); setOpen(false); setPin(''); }
+          catch (err) { setError((err as Error).message); }
+        }}>
+          <input className="input" type="password" inputMode="numeric" autoFocus placeholder="Officer PIN" value={pin} onChange={(e) => setPin(e.target.value)} />
+          <button className="btn-primary w-full justify-center" disabled={!pin}>Sign in</button>
+          {error && <p className="text-[11px] text-red-300">{error}</p>}
+        </form>
+      )}
+    </div>
+  );
+}

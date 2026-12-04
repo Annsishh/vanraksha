@@ -1,4 +1,10 @@
-import type { BandStack, BBox, Coords, RecentPair, TimeseriesResult, WindowResult } from './data_fetcher/sentinel_fetcher';
+import type { BandStack, BBox, Coords, NdviPoint, RecentPair, TimeseriesResult, WindowResult } from './data_fetcher/sentinel_fetcher';
+import { excludeChanges } from './analysis/land_change';
+import { SCAN_STAGES } from './scan_stages';
+import { seasonalProfile, phenologyRisk, type SeasonalProfile } from './analysis/seasonal';
+import { scoreConfidence, type ConfidenceResult } from './analysis/confidence';
+import type { LandcoverReference } from './sources/landcover';
+import type { BiomassCarbon } from './sources/biomass';
 import type { RadarStack } from './data_fetcher/sentinel1_fetcher';
 import type { DetectionResult, ImageGeometry } from './ai/yolo_engine';
 import { analyzeLandChangeDetailed, sceneShifted, type LandChangeDetailed, type LandChangeResult } from './analysis/land_change';
@@ -101,9 +107,25 @@ export interface AreaRecord {
   sourceErrors?: Record<string, string>;
   bbox?: BBox;
   extentKm?: { width: number; height: number };
+  /** 13-month NDVI history and the seasonal (deciduous) check. */
+  seasonal?: SeasonalProfile | null;
+  /** Independent land-cover reference used to drop cropland/built-up change. */
+  landcover?: { sources: string[]; forestShare: number; agriUrbanShare: number } | null;
+  /** Biomass carbon density measured at the tile. */
+  biomass?: BiomassCarbon | null;
+  /** How far to trust this verdict (0–100) and which independent signals agree. */
+  confidence?: ConfidenceResult;
+  /** Live progress while status is 'processing'. */
+  progress?: ScanProgress;
+  /** Wall-clock time per stage (ms), for the System page. */
+  timings?: Record<string, number>;
   error?: string;
   updatedAt: string;
 }
+
+export interface ScanProgress { stage: string; step: number; total: number; }
+
+export { SCAN_STAGES } from './scan_stages';
 
 export interface MonitoringJob {
   aoi_id: string;
@@ -167,8 +189,26 @@ export interface PipelineDeps {
   context?: ContextSources;
   /** Called with the finished record (alerting, history). Errors are logged, never thrown. */
   afterScan?: (record: AreaRecord) => Promise<void>;
-  /** Give up on any optional source after this long (ms). Default 60 s. */
+  /** Give up on any optional source after this long (ms). Default 20 s. */
   sourceTimeoutMs?: number;
+  /**
+   * Shorter budget for nice-to-have context (OpenStreetMap, exposure). Public
+   * Overpass servers are often degraded; the scan moves on and the request keeps
+   * running in the background to warm the cache for the next scan. Default 8 s.
+   */
+  contextTimeoutMs?: number;
+  /** Independent land-cover maps for the tile (cropland/built-up exclusion). */
+  fetchLandcover?: (coords: Coords, bbox: BBox, size: number) => Promise<LandcoverReference | null>;
+  /** 13-month NDVI history for the seasonal check. */
+  fetchNdviSeries?: (coords: Coords) => Promise<NdviPoint[]>;
+  /** Biomass carbon density for the tile. */
+  fetchBiomass?: (bbox: BBox) => Promise<BiomassCarbon>;
+  /** Loss found by the previous scan of this area (km²) — persistence check. */
+  previousLoss?: (aoi_id: string) => Promise<number | null>;
+  /** Band-stack size in pixels (to fetch the land-cover mask at the same size up front). */
+  bandSizePx?: number;
+  /** Live progress callback (never awaited for long, errors ignored). */
+  onProgress?: (aoi_id: string, progress: ScanProgress) => void;
   now?: () => Date;
 }
 
@@ -215,6 +255,17 @@ async function safe<T>(name: string, errors: Record<string, string>, fn: (() => 
   }
 }
 
+/** Nearest-neighbour resample of a 0/1 mask to another grid size (pure). */
+export function resampleMask(mask: Uint8Array, w: number, h: number, W: number, H: number): Uint8Array {
+  if (w === W && h === H) return mask;
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const sy = Math.min(h - 1, Math.floor(((y + 0.5) * h) / H));
+    for (let x = 0; x < W; x++) out[y * W + x] = mask[sy * w + Math.min(w - 1, Math.floor(((x + 0.5) * w) / W))];
+  }
+  return out;
+}
+
 const corners = (b: BBox): Coords[] => {
   // Sample 1/4 of the way in from each corner so all points sit inside the tile
   const dLat = (b.maxLat - b.minLat) / 4, dLng = (b.maxLng - b.minLng) / 4;
@@ -241,22 +292,43 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
     await deps.store.setAreaHistory(job.aoi_id, { ...base, status: 'processing', updatedAt: now() });
     const ctx = deps.context ?? {};
     const errors: Record<string, string> = {};
-    const limit = deps.sourceTimeoutMs ?? 60000;
+    const limit = deps.sourceTimeoutMs ?? 20000;
+    const ctxLimit = Math.min(limit, deps.contextTimeoutMs ?? 8000);
+    const startedAt = Date.now();
+    const timings: Record<string, number> = {};
+    let mark = startedAt;
+    const stage = (step: number, name?: string) => {
+      const t = Date.now();
+      if (name) timings[name] = t - mark;
+      mark = t;
+      if (step < SCAN_STAGES.length) {
+        try { deps.onProgress?.(job.aoi_id, { stage: SCAN_STAGES[step], step: step + 1, total: SCAN_STAGES.length }); } catch { /* progress is best-effort */ }
+      }
+    };
+    stage(0);
 
     // Context sources don't depend on imagery — start them alongside the satellite fetch
     const contextPromise = Promise.all([
-      safe('osm', errors, ctx.osm && (() => ctx.osm!(job.coords)), limit),
+      safe('osm', errors, ctx.osm && (() => ctx.osm!(job.coords)), ctxLimit),
       safe('fires', errors, ctx.fires && (() => ctx.fires!(job.coords)), limit),
       safe('terrain', errors, ctx.terrain && (() => ctx.terrain!(job.coords)), limit),
       safe('rainfall', errors, ctx.rainfall && (() => ctx.rainfall!(job.coords)), limit),
-      safe('exposure', errors, ctx.exposure && (() => ctx.exposure!(job.coords)), limit),
+      safe('exposure', errors, ctx.exposure && (() => ctx.exposure!(job.coords)), ctxLimit),
       safe('protectedAreas', errors, ctx.protectedAreas && (() => ctx.protectedAreas!(job.coords)), limit),
     ]);
 
     const recentPairPromise = safe('recentPair', errors, deps.fetchRecentPair && (() => deps.fetchRecentPair!(job.coords)), limit);
     const radarPromise = safe('radar', errors, deps.fetchRadar && (() => deps.fetchRadar!(job.coords)), limit);
 
+    // Accuracy inputs that only need the location — fetched alongside the imagery
+    const ndviPromise = safe('ndviSeries', errors, deps.fetchNdviSeries && (() => deps.fetchNdviSeries!(job.coords)), limit);
+    const previousLossPromise = deps.previousLoss ? deps.previousLoss(job.aoi_id).catch(() => null) : Promise.resolve(null);
+
     const series = await deps.fetchTimeseries(job.coords);
+    const bandSize = deps.bandSizePx ?? 128;
+    const landcoverPromise = safe('landcover', errors, deps.fetchLandcover && (() => deps.fetchLandcover!(job.coords, series.bbox, bandSize)), limit);
+    const biomassPromise = safe('biomass', errors, deps.fetchBiomass && (() => deps.fetchBiomass!(series.bbox)), limit);
+    stage(1, 'imagery');
     // Band stacks are fetched at most once per scene (T0 often is the newest pass too)
     const bandCache = new Map<string, Promise<BandStack>>();
     const bands = (sceneId: string) => {
@@ -299,6 +371,7 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       series.baseline ? safe('baseline', errors, () => toFrame(series.baseline!)) : Promise.resolve(null),
     ]);
 
+    stage(2, 'yolo');
     const areas = frames.map((f) =>
       f.status === 'ok' ? f.detections.reduce((sum, d) => sum + d.area_sqkm, 0) : null
     );
@@ -307,13 +380,33 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
     // Year-over-year land change: same-season baseline vs now (falls back to T-60)
     const t0 = frames[0];
     const before = baseline?.status === 'ok' ? baseline : frames.find((f) => f.label === 'T-60' && f.status === 'ok');
-    const landChangeDetailed: LandChangeDetailed | null = deps.fetchBands && t0?.status === 'ok' && t0.sceneId && before?.sceneId
+    // Isolated single changed pixels are mostly mis-registration — require one changed neighbour
+    const rawLandChange: LandChangeDetailed | null = deps.fetchBands && t0?.status === 'ok' && t0.sceneId && before?.sceneId
       ? await safe('landChange', errors, async () => {
           const [b, a] = await Promise.all([bands(before.sceneId!), bands(t0.sceneId!)]);
-          return analyzeLandChangeDetailed(b, a, series.extentKm, { before: before.date, after: t0.date });
+          return analyzeLandChangeDetailed(b, a, series.extentKm, { before: before.date, after: t0.date }, { minNeighbours: 1 });
         })
       : null;
+
+    // Accuracy filter 1: cropland / built-up per two independent land-cover maps
+    const landcoverRef = await landcoverPromise;
+    const applyReference = (d: LandChangeDetailed | null) => {
+      if (!d || !landcoverRef) return d;
+      const mask = resampleMask(landcoverRef.exclude, landcoverRef.width, landcoverRef.height, d.width, d.height);
+      return excludeChanges(d, (i) => mask[i] === 1, 'Cropland or built-up in independent land-cover maps (harvest/ploughing, not deforestation)');
+    };
+    let landChangeDetailed = applyReference(rawLandChange);
+
+    // Accuracy filter 2: deciduous leaf-off (whole canopy browner than last year)
+    const ndviPoints = await ndviPromise;
+    const seasonal = ndviPoints ? seasonalProfile(ndviPoints) : null;
+    const phenologyFiltered = !!landChangeDetailed && phenologyRisk(seasonal, landChangeDetailed.result.ndviShift);
+    if (phenologyFiltered && landChangeDetailed) {
+      landChangeDetailed = excludeChanges(landChangeDetailed, (_i, cls) => cls === 'vegetation_loss',
+        'Deciduous leaf-off: whole canopy browner than a year ago, so partial canopy thinning is not trusted');
+    }
     const landChange = landChangeDetailed?.result ?? null;
+    stage(3, 'landChange');
 
     // Pass-to-pass: newest clear image vs the clear one before it
     const pair = await recentPairPromise;
@@ -327,7 +420,7 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       recentDetailed = deps.fetchBands && pair.previous.sceneId && pair.latest.sceneId
         ? await safe('recentChange', errors, async () => {
             const [b, a] = await Promise.all([bands(pair.previous.sceneId!), bands(pair.latest.sceneId!)]);
-            return analyzeLandChangeDetailed(b, a, series.extentKm, { before: pair.previous.date, after: pair.latest.date }, { minNeighbours: 2 });
+            return applyReference(analyzeLandChangeDetailed(b, a, series.extentKm, { before: pair.previous.date, after: pair.latest.date }, { minNeighbours: 2 }));
           })
         : null;
       const change = recentDetailed?.result ?? null;
@@ -350,6 +443,7 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
     const radar = radarStack ? await safe('radarChange', errors, async () => analyzeRadarChange(radarStack, series.extentKm)) : null;
     const opticalAvailable = !!landChange || !!recent?.reliable;
 
+    stage(4, 'recentAndRadar');
     const [osm, fires, terrain, rainfall, exposure, protectedAreas] = await contextPromise;
     const isro = await isroPromise;
 
@@ -390,13 +484,14 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       });
     }
     const corroborated = yoloCorroborated(landChange);
-    const carbon = estimateCarbon(lostSqKm);
+    const biomass = await biomassPromise;
+    const carbon = estimateCarbon(lostSqKm, undefined, biomass ? { tcPerHa: biomass.totalTcPerHa, source: biomass.source } : null);
 
     // Settlements below the AOI are the ones exposed to run-off and debris
     let downstream: string[] = [];
     if (exposure?.places.length && terrain && ctx.elevations) {
       const places = exposure.places.slice(0, 100);
-      const elev = await safe('elevations', errors, () => ctx.elevations!(places));
+      const elev = await safe('elevations', errors, () => ctx.elevations!(places), ctxLimit);
       if (elev) downstream = places.filter((_, i) => elev[i] < terrain.centreElevationM - 20).map((p) => p.name);
     }
     const extentSqKm = series.extentKm.width * series.extentKm.height;
@@ -419,6 +514,22 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       opticalAvailable,
       legal,
     });
+
+    const confidence = scoreConfidence({
+      landChange,
+      recent: recent ? { reliable: recent.reliable, lostSqKm: recent.lostSqKm } : null,
+      radarLossSqKm: radar?.lossSqKm ?? null,
+      yoloGrowthSqKm,
+      yoloCorroborated: corroborated,
+      fireCount: fires?.hotspots.length ?? 0,
+      drivers,
+      previousLostSqKm: await previousLossPromise,
+      phenologyFiltered,
+      referenceApplied: !!landcoverRef && !!landChange,
+      validShare: landChange?.validShare ?? null,
+    });
+    timings.context = Date.now() - mark;
+    timings.total = Date.now() - startedAt;
 
     const record: AreaRecord = {
       ...base,
@@ -449,6 +560,11 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       ...(Object.keys(errors).length ? { sourceErrors: errors } : {}),
       bbox: series.bbox,
       extentKm: series.extentKm,
+      seasonal,
+      landcover: landcoverRef ? { sources: landcoverRef.sources, forestShare: landcoverRef.forestShare, agriUrbanShare: landcoverRef.agriUrbanShare } : null,
+      biomass,
+      confidence,
+      timings,
       updatedAt: now(),
     };
     await deps.store.setAreaHistory(job.aoi_id, record);
@@ -456,7 +572,7 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
     console.log(
       `[Worker] ${job.aoi_id} done — areas ` +
       areas.map((a) => (a == null ? 'n/a' : a.toFixed(4))).join(' / ') +
-      ` km² → ${trend}, priority ${priority}` +
+      ` km² → ${trend}, priority ${priority}, confidence ${confidence.score} (${confidence.confirmation}), ${(timings.total / 1000).toFixed(1)} s` +
       (drivers.length ? `, drivers: ${drivers.map((d) => d.type).join(', ')}` : '') +
       (recent ? `, pass-to-pass ${recent.previous.date}→${recent.latest.date}: ${(recent.lostSqKm * 100).toFixed(2)} ha` : '') +
       (radar ? `, radar ${(radar.lossSqKm * 100).toFixed(2)} ha` : '') +
@@ -478,6 +594,10 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
       await deps.store.setAreaHistory(job.aoi_id, record);
     } catch (storeErr) {
       console.error(`[Worker] Could not record failure for ${job.aoi_id}:`, storeErr);
+    }
+    // Failures go through afterScan too, so the watch records the attempt and backs off
+    if (deps.afterScan) {
+      try { await deps.afterScan(record); } catch (e) { console.error(`[Worker] afterScan failed for ${job.aoi_id}:`, e); }
     }
     return record;
   }

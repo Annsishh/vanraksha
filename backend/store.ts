@@ -33,6 +33,16 @@ export interface WatchEntry {
   state?: string | null;
   lastScanAt?: string;
   lastStatus?: string;
+  /** When the latest job was queued (stale-job detection). */
+  lastQueuedAt?: string;
+  /** When the latest scan finished or failed. */
+  lastAttemptAt?: string;
+  /** Consecutive failed scans (drives retry backoff); reset by a successful scan. */
+  failures?: number;
+  lastError?: string;
+  lastConfidence?: number;
+  lastCo2Tonnes?: number;
+  lastConfirmation?: 'confirmed' | 'suspected' | 'none';
   lastPriority?: Priority;
   lastTrend?: Trend;
   lastLostSqKm?: number;
@@ -57,6 +67,8 @@ export interface ScanSummary {
   recentLostSqKm?: number | null;
   radarLossSqKm?: number | null;
   legal?: LegalVerdict | null;
+  confidence?: number | null;
+  confirmation?: 'confirmed' | 'suspected' | 'none' | null;
 }
 
 export type AlertType = 'active_deforestation' | 'growth' | 'new_clearing_confirmed' | 'mining' | 'industrial' | 'fire' | 'protected_area'
@@ -82,6 +94,8 @@ export interface AlertEvent {
   /** Sample sent from the dashboard; channels label it as a test. */
   test?: boolean;
   deliveries?: { channel: string; ok: boolean; detail?: string }[];
+  /** Field check by an officer (merged in by the API). */
+  verification?: Verification;
 }
 
 export type ReportCategory = 'logging' | 'mining' | 'fire' | 'encroachment' | 'construction' | 'other';
@@ -97,9 +111,58 @@ export interface CitizenReport {
   /** Watched AOIs within 2 km. */
   nearbyAois: string[];
   locationSource: 'exif' | 'device' | 'map';
+  verification?: Verification;
 }
 
+/** Pushed to every open browser over Server-Sent Events (via Redis pub/sub between servers). */
+export type LiveEvent =
+  | { type: 'scan'; aoi_id: string; status: string; priority?: string; progress?: { stage: string; step: number; total: number }; at: string }
+  | { type: 'alert'; alert: AlertEvent; at: string }
+  | { type: 'watch'; aoi_id: string; at: string }
+  | { type: 'region'; regionId: string; index: number; status: string; at: string }
+  | { type: 'report'; id: string; at: string }
+  | { type: 'verification'; targetId: string; verdict: string; at: string };
+
+/** One finished (or failed) scan, for the System page. */
+export interface ScanMetric {
+  aoi_id: string;
+  at: string;
+  status: 'done' | 'failed';
+  ms: number;
+  timings?: Record<string, number>;
+  priority?: string;
+}
+
+/** Ground truth from the field: an officer checked an alert or a citizen report on site. */
+export interface Verification {
+  /** Alert id or report id. */
+  targetId: string;
+  kind: 'alert' | 'report';
+  /** confirmed = clearing really there; false_alarm = nothing there; unsure = could not tell. */
+  verdict: 'confirmed' | 'false_alarm' | 'unsure';
+  note?: string;
+  by?: string;
+  at: string;
+}
+
+export const METRICS_LIMIT = 500;
+
 export interface Store {
+  // ── live updates ──
+  publishLive(event: LiveEvent): Promise<void>;
+  /** Returns an unsubscribe function. */
+  subscribeLive(cb: (event: LiveEvent) => void): () => void;
+
+  // ── metrics ──
+  recordScanMetric(m: ScanMetric): Promise<void>;
+  listScanMetrics(limit?: number): Promise<ScanMetric[]>;
+  incrCounter(name: string, by?: number): Promise<void>;
+  getCounters(): Promise<Record<string, number>>;
+
+  // ── field verification ──
+  saveVerification(v: Verification): Promise<void>;
+  listVerifications(): Promise<Verification[]>;
+
   setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void>;
   getAreaHistory(aoi_id: string): Promise<AreaRecord | null>;
 
@@ -149,6 +212,13 @@ export const HISTORY_LIMIT = 50;
 export const ALERTS_LIMIT = 200;
 export const REPORTS_LIMIT = 500;
 
+/** The small live event for an area record (never the full imagery payload). */
+export const scanEvent = (r: AreaRecord, at: string): LiveEvent => ({
+  type: 'scan', aoi_id: r.aoi_id, status: r.status, at,
+  ...(r.priority ? { priority: r.priority } : {}),
+  ...(r.progress ? { progress: r.progress } : {}),
+});
+
 const toRad = (d: number) => (d * Math.PI) / 180;
 export function distanceKm(a: Coords, b: Coords): number {
   const h = Math.sin(toRad(b.lat - a.lat) / 2) ** 2
@@ -171,11 +241,32 @@ export class MemoryStore implements Store {
   tileImages = new Map<string, Map<number, RegionTileImages>>();
   promoted = new Map<string, number>();
   boundaries = new Map<string, Boundary>();
+  metrics: ScanMetric[] = [];
+  counters: Record<string, number> = {};
+  verifications = new Map<string, Verification>();
+  private listeners = new Set<(e: LiveEvent) => void>();
   constructor(private now: () => number = Date.now) {}
 
-  async setAreaHistory(id: string, data: AreaRecord) { this.areas.set(id, data); }
+  private emit(e: LiveEvent) { for (const l of this.listeners) { try { l(e); } catch { /* listener errors never break writes */ } } }
+  private stamp = () => new Date(this.now()).toISOString();
+  async publishLive(e: LiveEvent) { this.emit(e); }
+  subscribeLive(cb: (e: LiveEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
+  async recordScanMetric(m: ScanMetric) { this.metrics = [m, ...this.metrics].slice(0, METRICS_LIMIT); }
+  async listScanMetrics(limit = METRICS_LIMIT) { return this.metrics.slice(0, limit); }
+  async incrCounter(name: string, by = 1) { this.counters[name] = (this.counters[name] ?? 0) + by; }
+  async getCounters() { return { ...this.counters }; }
+  async saveVerification(v: Verification) {
+    this.verifications.set(v.targetId, v);
+    this.emit({ type: 'verification', targetId: v.targetId, verdict: v.verdict, at: v.at });
+  }
+  async listVerifications() { return [...this.verifications.values()]; }
+
+  async setAreaHistory(id: string, data: AreaRecord) {
+    this.areas.set(id, data);
+    this.emit(scanEvent(data, this.stamp()));
+  }
   async getAreaHistory(id: string) { return this.areas.get(id) ?? null; }
-  async saveWatch(e: WatchEntry) { this.watches.set(e.aoi_id, e); }
+  async saveWatch(e: WatchEntry) { this.watches.set(e.aoi_id, e); this.emit({ type: 'watch', aoi_id: e.aoi_id, at: this.stamp() }); }
   async getWatch(id: string) { return this.watches.get(id) ?? null; }
   async listWatches() { return [...this.watches.values()]; }
   async removeWatch(id: string) { return this.watches.delete(id); }
@@ -195,11 +286,12 @@ export class MemoryStore implements Store {
     return true;
   }
   async claimJob(id: string, ttl: number) { return this.claimAlert(`job:${id}`, ttl); }
-  async pushAlert(a: AlertEvent) { this.alerts = [a, ...this.alerts].slice(0, ALERTS_LIMIT); }
+  async pushAlert(a: AlertEvent) { this.alerts = [a, ...this.alerts].slice(0, ALERTS_LIMIT); this.emit({ type: 'alert', alert: a, at: this.stamp() }); }
   async listAlerts(limit = ALERTS_LIMIT) { return this.alerts.slice(0, limit); }
   async saveReport(r: CitizenReport, photo: Buffer | null) {
     this.reports = [r, ...this.reports].slice(0, REPORTS_LIMIT);
     if (photo && r.photoMime) this.photos.set(r.id, { data: photo, mime: r.photoMime });
+    this.emit({ type: 'report', id: r.id, at: this.stamp() });
   }
   async listReports(limit = REPORTS_LIMIT) { return this.reports.slice(0, limit); }
   async getReportPhoto(id: string) { return this.photos.get(id) ?? null; }
@@ -217,6 +309,7 @@ export class MemoryStore implements Store {
       if (!this.tileImages.has(t.regionId)) this.tileImages.set(t.regionId, new Map());
       this.tileImages.get(t.regionId)!.set(t.index, images);
     }
+    this.emit({ type: 'region', regionId: t.regionId, index: t.index, status: t.status, at: this.stamp() });
   }
   async getRegionTiles(id: string) { return [...(this.tiles.get(id)?.values() ?? [])].sort((a, b) => a.index - b.index); }
   async getRegionTileImages(id: string, index: number) { return this.tileImages.get(id)?.get(index) ?? null; }

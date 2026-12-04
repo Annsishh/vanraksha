@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle, Download, ExternalLink, Flame, Landmark, Leaf, Mountain, RefreshCw, ShieldAlert, Pickaxe, Factory, Droplets, Sprout, Axe, Info,
+  Gauge, Activity, Filter, Timer, CheckCircle2, MinusCircle,
 } from 'lucide-react';
 import type { AreaRecord, ScanSummary } from '../lib/api';
 import { api } from '../lib/api';
@@ -10,7 +11,8 @@ import {
 } from '../lib/format';
 import { downloadReport } from '../lib/pdf';
 import { BeforeAfter, SatTile } from './SatTile';
-import { Card, PriorityBadge, Stat } from './ui';
+import { Card, PriorityBadge, ScoreGauge, Stat } from './ui';
+import { NdviChart, TrendArea } from './charts';
 import { LegalCard, RadarCard, RecentCard, VerdictBadge } from './AdvancedChecks';
 
 const DRIVER_ICON: Record<DriverType, React.ComponentType<{ size?: number; className?: string }>> = {
@@ -40,6 +42,15 @@ export function ResultView({ record, onRescan, busy, onManageBoundaries }: {
               {fmtCoords(r.coords)} · {r.isro?.state ?? 'state unknown'} · scanned {new Date(r.updatedAt).toLocaleString()}
             </p>
             {r.trend && <p className="text-xs text-white/60">{TREND_META[r.trend]}</p>}
+            {r.confidence && (
+              <p className="text-xs text-white/70 flex items-center gap-1.5">
+                <Gauge size={12} className="text-emerald-400" />
+                Evidence score <b className="tabular-nums">{r.confidence.score}/100</b> ·
+                {r.confidence.subject === 'loss'
+                  ? <span className={r.confidence.confirmation === 'confirmed' ? 'text-emerald-300' : 'text-amber-200'}>{r.confidence.confirmation === 'confirmed' ? `confirmed by ${r.confidence.signals.length} independent signals` : 'single signal — suspected'}</span>
+                  : <span>no loss signal from any instrument</span>}
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {onRescan && (
@@ -73,9 +84,15 @@ export function ResultView({ record, onRescan, busy, onManageBoundaries }: {
         <Stat label="Fresh loss (latest pass)" value={r.recent?.reliable ? fmtHa(r.recent.lostSqKm, 2) : '—'}
           hint={r.recent ? `${r.recent.previous.date} → ${r.recent.latest.date}` : 'No clear pass pair'} />
         <Stat label="Radar loss" value={r.radar ? fmtHa(r.radar.lossSqKm, 2) : '—'} hint={r.radar ? `Sentinel-1 · ${r.radar.latestDate}` : 'Unavailable'} />
-        <Stat label="CO₂ released" value={r.carbon ? fmtTonnes(r.carbon.co2Tonnes) : '—'} hint="Upper-bound estimate" />
+        <Stat label="CO₂ released" value={r.carbon ? fmtTonnes(r.carbon.co2Tonnes) : '—'}
+          hint={r.carbon?.basis === 'local' && r.biomass ? `${r.biomass.totalTcPerHa.toFixed(0)} t C/ha measured here` : 'Upper bound (India average)'} />
         <Stat label="Forest cover" value={r.landChange ? `${fmtPct(r.landChange.forestShareBefore, 0)} → ${fmtPct(r.landChange.forestShareAfter, 0)}` : '—'} hint="Share of the tile" />
         <Stat label="Flood / landslide risk" value={r.risk ? r.risk.level.toUpperCase() : '—'} hint={r.risk ? `${r.risk.score}/${r.risk.maxScore} points` : 'Unavailable'} />
+      </div>
+
+      <div className="grid lg:grid-cols-3 gap-6">
+        <ConfidenceCard record={r} />
+        <SeasonalCard record={r} />
       </div>
 
       <LegalCard record={r} onManage={onManageBoundaries} />
@@ -210,6 +227,13 @@ export function ResultView({ record, onRescan, busy, onManageBoundaries }: {
 
       {r.coords && <ScanHistory aoiId={r.aoi_id} updatedAt={r.updatedAt} />}
 
+      {r.timings?.total != null && (
+        <p className="text-[11px] text-white/40 flex items-center gap-1.5 flex-wrap">
+          <Timer size={12} /> Scanned in {(r.timings.total / 1000).toFixed(1)} s ·
+          {Object.entries(r.timings).filter(([k]) => k !== 'total').map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`).join(' · ')}
+        </p>
+      )}
+
       {r.sourceErrors && Object.keys(r.sourceErrors).length > 0 && (
         <p className="text-[11px] text-white/40">
           Partial data: {Object.entries(r.sourceErrors).map(([k, v]) => `${k} (${v.slice(0, 80)})`).join(' · ')}
@@ -243,6 +267,17 @@ function ChangeBreakdown({ record }: { record: AreaRecord }) {
           );
         })}
       </div>
+      {lc.excluded?.length ? (
+        <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-2.5 space-y-1">
+          <div className="text-[11px] font-semibold text-emerald-200 flex items-center gap-1.5"><Filter size={12} /> Removed by accuracy filters</div>
+          {lc.excluded.map((e, i) => <p key={i} className="text-[11px] text-white/65"><b className="font-mono">{fmtHa(e.sqKm, 2)}</b> · {e.reason}</p>)}
+        </div>
+      ) : null}
+      {record.landcover && (
+        <p className="text-[11px] text-white/45">
+          Reference land cover: {record.landcover.sources.join(' + ')} · {fmtPct(record.landcover.forestShare, 0)} forest, {fmtPct(record.landcover.agriUrbanShare, 0)} cropland/built-up (excluded)
+        </p>
+      )}
       <p className="text-[11px] text-white/45">{lc.method}</p>
     </div>
   );
@@ -252,23 +287,77 @@ function ScanHistory({ aoiId, updatedAt }: { aoiId: string; updatedAt: string })
   const [rows, setRows] = useState<ScanSummary[] | null>(null);
   useEffect(() => { api.scanHistory(aoiId).then(setRows).catch(() => setRows([])); }, [aoiId, updatedAt]);
   if (!rows || rows.length < 1) return null;
-  const ordered = [...rows].reverse();
-  const max = Math.max(...ordered.map((s) => s.lostSqKm), 0.0001);
+  const ordered = [...rows].reverse().map((s) => ({ at: s.at, lossHa: Math.round(s.lostSqKm * 10000) / 100, confidence: s.confidence ?? null, priority: s.priority }));
   return (
-    <Card title={`Scan history · ${rows.length} scan${rows.length > 1 ? 's' : ''}`} icon={<RefreshCw size={16} />}>
-      <div className="flex items-end gap-2 h-32" role="img" aria-label="New forest loss per scan">
-        {ordered.map((s, i) => (
-          <div key={i} className="flex-1 h-full flex flex-col justify-end items-center gap-1 group" title={`${new Date(s.at).toLocaleString()} · ${fmtHa(s.lostSqKm)} · ${s.priority ?? ''}`}>
-            <span className="text-[10px] font-mono text-white/60 opacity-0 group-hover:opacity-100">{fmtHa(s.lostSqKm)}</span>
-            <div className="w-full max-w-10 rounded-t" style={{ height: `${Math.max((s.lostSqKm / max) * 85, 2)}%`, background: PRIORITY_META[s.priority ?? 'pending'].color }} />
-            <span className="text-[10px] text-white/45">{s.sceneDate?.slice(5) ?? '—'}</span>
-          </div>
+    <Card title={`Scan history · ${rows.length} scan${rows.length > 1 ? 's' : ''}`} icon={<RefreshCw size={16} />}
+      subtitle="New forest loss found by each scan of this area">
+      {ordered.length > 1
+        ? <TrendArea data={ordered} x="at" y="lossHa" name="New loss" color="#d28e05" format={(v) => `${v} ha`} height={180} />
+        : <p className="text-sm text-white/55">First scan: {fmtHa(rows[0].lostSqKm)}. The trend appears after the next rescan.</p>}
+      <div className="flex flex-wrap gap-1.5 mt-3">
+        {ordered.slice(-12).map((s, i) => (
+          <span key={i} className="chip" title={new Date(s.at).toLocaleString()}>
+            <span className="w-1.5 h-1.5 rounded-full" style={{ background: PRIORITY_META[s.priority ?? 'pending'].color }} />
+            {new Date(s.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}{s.confidence != null ? ` · ${s.confidence}` : ''}
+          </span>
         ))}
       </div>
-      <p className="text-[11px] text-white/45 mt-2">Bar = new forest loss found by each scan; colour = priority at that scan.</p>
     </Card>
   );
 }
 
 const Muted = ({ children }: { children: React.ReactNode }) => <p className="text-sm text-white/55">{children}</p>;
 const Source = ({ children }: { children: React.ReactNode }) => <p className="mt-3 text-[10px] uppercase tracking-wider text-white/30">{children}</p>;
+
+/** Why the verdict can be trusted: independent signals, data quality, and every factor in the score. */
+function ConfidenceCard({ record }: { record: AreaRecord }) {
+  const c = record.confidence;
+  if (!c) return <Card title="Confidence" icon={<Gauge size={16} />}><Muted>Scored on the next scan.</Muted></Card>;
+  const ALL = ['Sentinel-2 year-over-year change', 'Sentinel-2 pass-to-pass change', 'Sentinel-1 radar backscatter drop', 'YOLOv11 segmentation growth', 'NASA FIRMS fire hotspot', 'Seen again on the previous scan'];
+  return (
+    <Card title="Confidence" icon={<Gauge size={16} />} subtitle={c.subject === 'loss' ? 'How strongly the evidence supports loss' : 'How reliable the “no change” verdict is'}>
+      <div className="flex items-start gap-4">
+        <ScoreGauge score={c.score} label={c.subject === 'loss' ? (c.confirmation === 'confirmed' ? 'Confirmed' : 'Suspected') : 'No loss'} sub={`${c.level} confidence`} />
+        <ul className="text-xs space-y-1 flex-1 pt-1">
+          {ALL.map((sig) => {
+            const on = c.signals.includes(sig);
+            return (
+              <li key={sig} className={`flex items-center gap-1.5 ${on ? 'text-white/85' : 'text-white/35'}`}>
+                {on ? <CheckCircle2 size={12} className="text-emerald-400 shrink-0" /> : <MinusCircle size={12} className="shrink-0" />}{sig}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      <ul className="mt-4 space-y-1 border-t border-white/5 pt-3">
+        {c.factors.map((f, i) => (
+          <li key={i} className="flex justify-between gap-3 text-[11px]">
+            <span className="text-white/65">{f.label}</span>
+            <span className={`font-mono tabular-nums ${f.points >= 0 ? 'text-emerald-300' : 'text-orange-300'}`}>{f.points > 0 ? '+' : ''}{f.points}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[10px] text-white/35">An evidence score from transparent rules (capped at 95). Measured field precision is on the Accuracy tab.</p>
+    </Card>
+  );
+}
+
+/** 13-month vegetation history: tells leaf-drop seasons from real clearing. */
+function SeasonalCard({ record }: { record: AreaRecord }) {
+  const s = record.seasonal;
+  return (
+    <Card className="lg:col-span-2" title="Vegetation over 13 months" icon={<Activity size={16} />}
+      subtitle={s ? s.note : 'Monthly mean NDVI of the tile from the clearest Sentinel-2 pass each month'}>
+      {s && s.points.length >= 2 ? (
+        <>
+          <NdviChart points={s.points} lowMonths={s.lowMonths} />
+          <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+            {s.deciduous && <span className="chip"><span className="w-2 h-2 rounded-sm" style={{ background: '#d28e05', opacity: 0.6 }} /> Shaded: leaf-off season</span>}
+            {s.anomaly != null && <span className="chip">vs same month last year: {s.anomaly >= 0 ? '+' : ''}{s.anomaly.toFixed(2)} NDVI{s.zScore != null ? ` (${s.zScore.toFixed(1)}σ)` : ''}</span>}
+            {s.amplitude != null && <span className="chip">seasonal swing {s.amplitude.toFixed(2)}</span>}
+          </div>
+        </>
+      ) : <Muted>{record.sourceErrors?.ndviSeries ? `Unavailable: ${record.sourceErrors.ndviSeries}` : 'Not enough clear months yet.'}</Muted>}
+    </Card>
+  );
+}

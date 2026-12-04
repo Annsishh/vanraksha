@@ -10,6 +10,19 @@ export default defineConfig(({mode}) => {
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
     },
+    build: {
+      rollupOptions: {
+        output: {
+          // Heavy libraries in their own cacheable chunks
+          manualChunks: {
+            charts: ['recharts'],
+            map: ['leaflet', 'react-leaflet'],
+            pdf: ['jspdf'],
+            motion: ['motion'],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

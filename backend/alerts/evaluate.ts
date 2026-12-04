@@ -10,6 +10,15 @@ import type { AlertEvent, AlertParams, AlertType, ScanSummary, Store, WatchEntry
 
 /** Lost area must grow by more than this fraction over the stored value (CLAUDE.md: >5%). */
 export const ALERT_GROWTH_PCT = Number(process.env.ALERT_GROWTH_PCT) || 5;
+/** A loss seen by a single instrument with a score below this raises no trend/growth alert. */
+export const MIN_ALERT_CONFIDENCE = Number(process.env.MIN_ALERT_CONFIDENCE) || 40;
+
+/** Loss-trend alerts need either ≥ 2 independent signals or a decent single-signal score. */
+export function trustworthyLoss(r: AreaRecord): boolean {
+  const c = r.confidence;
+  if (!c) return true; // scans from before the confidence score existed
+  return c.confirmation === 'confirmed' || (c.confirmation === 'suspected' && c.score >= MIN_ALERT_CONFIDENCE);
+}
 
 export interface PreviousState {
   /** Lost area stored at user:<id>:area:<aoi>:sq_km before this scan. */
@@ -31,6 +40,8 @@ const summaryOf = (r: AreaRecord, at: string): ScanSummary => ({
   recentLostSqKm: r.recent ? r.recent.lostSqKm : null,
   radarLossSqKm: r.radar ? r.radar.lossSqKm : null,
   legal: r.legal?.verdict ?? null,
+  confidence: r.confidence?.score ?? null,
+  confirmation: r.confidence?.confirmation ?? null,
 });
 
 export { summaryOf };
@@ -53,22 +64,26 @@ export function evaluateScan(
   const events: AlertEvent[] = [];
 
   const toHa = (sqKm: number) => Math.round(sqKm * 1000) / 10; // km² → ha, 1 decimal
+  const conf = record.confidence;
+  const confText = conf && conf.subject === 'loss'
+    ? ` Confidence ${conf.score}/100 (${conf.confirmation}: ${conf.signals.join(', ')}).` : '';
   const push = (type: AlertType, title: string, message: string, evidenceDate = sceneDate, sev = severity, params: AlertParams = {}) =>
     events.push({
-      id: newId(), aoi_id: record.aoi_id, type, severity: sev, title, message,
+      id: newId(), aoi_id: record.aoi_id, type, severity: sev, title, message: `${message}${confText}`,
       coords: record.coords!, name, createdAt,
       dedupKey: `${record.aoi_id}:${type}:${evidenceDate}`,
-      params: { where, ...params },
+      params: { where, ...params, ...(conf ? { confidence: conf.score, confirmation: conf.confirmation } : {}) },
     });
+  const trusted = trustworthyLoss(record);
 
-  if (record.trend === 'active_deforestation' && corroborated) {
+  if (record.trend === 'active_deforestation' && corroborated && trusted) {
     const [t0, t30, t60] = (record.areas ?? []) as number[];
     push('active_deforestation', `Active deforestation — ${where}`,
       `Cleared area grew in every window: ${t60.toFixed(3)} → ${t30.toFixed(3)} → ${t0.toFixed(3)} km².`,
       sceneDate, severity, { haT60: toHa(t60), haT30: toHa(t30), haT0: toHa(t0) });
   }
 
-  if (prev.latestArea != null && prev.latestArea > 0 && lost > prev.latestArea * (1 + growthPct / 100)) {
+  if (trusted && prev.latestArea != null && prev.latestArea > 0 && lost > prev.latestArea * (1 + growthPct / 100)) {
     const pct = ((lost - prev.latestArea) / prev.latestArea) * 100;
     push('growth', `Clearing grew ${pct.toFixed(0)}% — ${where}`,
       `Lost area rose from ${(prev.latestArea * 100).toFixed(1)} ha to ${(lost * 100).toFixed(1)} ha since the last scan (threshold ${growthPct}%).`,
@@ -78,7 +93,7 @@ export function evaluateScan(
   // A one-off detection is often haze or model noise. Alert only when the
   // previous scan saw clearing here too.
   const prevSawClearing = !!prev.lastSummary && (prev.lastSummary.trend === 'new_clearing' || (prev.lastSummary.areas[0] ?? 0) >= MIN_DRIVER_SQKM);
-  if (record.trend === 'new_clearing' && prevSawClearing && corroborated) {
+  if (record.trend === 'new_clearing' && prevSawClearing && corroborated && trusted) {
     push('new_clearing_confirmed', `New clearing confirmed — ${where}`,
       `Clearing seen on two consecutive scans (${prev.lastSummary!.sceneDate ?? 'previous'} and ${sceneDate}).`,
       sceneDate, severity, { prevDate: prev.lastSummary!.sceneDate ?? null, date: sceneDate });
@@ -146,8 +161,18 @@ export async function onScanComplete(
   record: AreaRecord,
   deps: { store: Store; publisher: EventPublisher; now?: () => Date; growthPct?: number }
 ): Promise<AlertEvent[]> {
-  if (record.status !== 'done') return [];
   const now = deps.now?.() ?? new Date();
+  if (record.status === 'failed') {
+    const watch = await deps.store.getWatch(record.aoi_id);
+    if (watch) {
+      await deps.store.saveWatch({
+        ...watch, lastStatus: 'failed', lastAttemptAt: now.toISOString(),
+        failures: (watch.failures ?? 0) + 1, lastError: (record.error ?? 'failed').slice(0, 300),
+      });
+    }
+    return [];
+  }
+  if (record.status !== 'done') return [];
   const userId = record.userId ?? 'user_default';
   const [latestArea, summaries, watch] = await Promise.all([
     deps.store.getLatestArea(userId, record.aoi_id),
@@ -165,11 +190,17 @@ export async function onScanComplete(
       ...watch,
       state: record.isro?.state ?? watch.state ?? null,
       lastScanAt: now.toISOString(),
+      lastAttemptAt: now.toISOString(),
       lastStatus: record.status,
+      failures: 0,
+      lastError: undefined,
       lastPriority: record.priority,
       lastTrend: record.trend,
       lastLostSqKm: summary.lostSqKm,
       lastDrivers: summary.drivers,
+      lastCo2Tonnes: summary.co2Tonnes,
+      lastConfidence: record.confidence?.score,
+      lastConfirmation: record.confidence?.confirmation,
       protected: (record.protectedAreas ?? []).some((p) => p.strict),
       lastLegal: record.legal?.verdict ?? null,
     };

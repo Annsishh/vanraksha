@@ -1,22 +1,31 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Camera, Eye, Gavel, Grid3x3, LayoutDashboard, Search } from 'lucide-react';
-import { api, type Health } from '../lib/api';
+import { AnimatePresence, motion } from 'motion/react';
+import { ArrowLeft, Bell, Camera, Crosshair, Eye, Gavel, Grid3x3, LayoutDashboard, Search, Server, X } from 'lucide-react';
+import { api, type AlertEvent, type Health } from '../lib/api';
 import { useScanJob } from '../lib/useScanJob';
+import { useLiveConnected, useLiveEvent } from '../lib/live';
+import { PRIORITY_META } from '../lib/format';
 import { ScanView } from '../components/ScanView';
 import { WatchlistView } from '../components/WatchlistView';
 import { DashboardView } from '../components/DashboardView';
 import { ReportView } from '../components/ReportView';
 import { RegionView } from '../components/RegionView';
 import { BoundaryView } from '../components/BoundaryView';
+import { SystemView } from '../components/SystemView';
+import { AccuracyView } from '../components/AccuracyView';
+import { OfficerButton } from '../components/Verify';
+import { LiveBadge } from '../components/ui';
 import { Logo } from './Logo';
 
 import type { Tab } from '../lib/route';
 
 const TABS: { id: Tab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
   { id: 'scan', label: 'Scan', icon: Search },
-  { id: 'region', label: 'Region scan', icon: Grid3x3 },
+  { id: 'region', label: 'Region', icon: Grid3x3 },
   { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'accuracy', label: 'Accuracy', icon: Crosshair },
+  { id: 'system', label: 'System', icon: Server },
   { id: 'boundaries', label: 'Boundaries', icon: Gavel },
   { id: 'report', label: 'Report', icon: Camera },
 ];
@@ -28,13 +37,22 @@ const FEATURE_LABEL: Record<string, string> = {
 export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: string; region?: string; navigate: (hash: string) => void }) {
   const job = useScanJob();
   const [health, setHealth] = useState<Health | null>(null);
+  const [toasts, setToasts] = useState<AlertEvent[]>([]);
+  const connected = useLiveConnected();
 
   useEffect(() => {
     const load = () => api.health().then(setHealth).catch(() => setHealth({ redis: false }));
     load();
-    const t = setInterval(load, 20000);
+    const t = setInterval(load, 30000);
     return () => clearInterval(t);
   }, []);
+
+  // New alerts pop up wherever the user is
+  useLiveEvent(['alert'], (e) => {
+    if (e.type !== 'alert' || e.alert.test) return;
+    setToasts((t) => [e.alert, ...t].slice(0, 3));
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== e.alert.id)), 9000);
+  });
 
   // Deep link (#/app/area/<id>) → load that area's latest result
   useEffect(() => { if (aoi) load(aoi); }, [aoi]);
@@ -52,59 +70,72 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
   const rescan = (aoiId: string) => { navigate('#/app/scan'); job.rescan(aoiId); };
 
   const kafkaUp = !!health?.kafka?.producer || !!health?.kafka?.scanWorker;
+  const services = health ? [health.redis, kafkaUp, ...Object.values(health.features ?? {})] : [];
+  const off = Object.entries(health?.features ?? {}).filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
 
   return (
-    <div className="min-h-screen bg-[#0b0f0c] text-white">
-      <header className="sticky top-0 z-[1000] border-b border-white/10 bg-[#0b0f0c]/90 backdrop-blur">
-        <div className="max-w-[1400px] mx-auto px-4 md:px-6 h-16 flex items-center gap-4">
-          <button onClick={() => navigate('#/')} className="flex items-center gap-2 text-white/60 hover:text-white" title="Back to home">
+    <div className="min-h-screen text-white">
+      <div className="app-bg" aria-hidden />
+      <header className="sticky top-0 z-[1000] border-b border-white/[0.07] bg-[#070a08]/80 backdrop-blur-xl">
+        <div className="max-w-[1440px] mx-auto px-4 md:px-6 h-16 flex items-center gap-3">
+          <button onClick={() => navigate('#/')} className="flex items-center gap-2 text-white/60 hover:text-white shrink-0" title="Back to home">
             <ArrowLeft size={16} /><Logo small />
           </button>
-          <nav className="flex gap-1 ml-2 overflow-x-auto">
+          <nav className="flex gap-0.5 ml-2 overflow-x-auto relative">
             {TABS.map(({ id, label, icon: Icon }) => (
               <button key={id} onClick={() => navigate(`#/app/${id}`)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm whitespace-nowrap transition-colors ${tab === id ? 'bg-emerald-500/15 text-emerald-300' : 'text-white/60 hover:text-white hover:bg-white/5'}`}>
-                <Icon size={15} />{label}
+                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm whitespace-nowrap transition-colors ${tab === id ? 'text-emerald-200' : 'text-white/55 hover:text-white hover:bg-white/5'}`}>
+                {tab === id && <motion.span layoutId="tab-pill" className="absolute inset-0 rounded-lg bg-emerald-500/15 border border-emerald-400/20" transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }} />}
+                <span className="relative flex items-center gap-1.5"><Icon size={15} />{label}</span>
               </button>
             ))}
           </nav>
-          {health && (() => {
-            const all = [health.redis, kafkaUp, ...Object.values(health.features ?? {})];
-            const on = all.filter(Boolean).length;
-            const off = Object.entries(health.features ?? {}).filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
-            return (
-              <span className="ml-auto hidden lg:flex 2xl:hidden items-center gap-1.5 text-[11px] text-white/60 whitespace-nowrap"
+          <div className="ml-auto flex items-center gap-3 shrink-0">
+            <span className="hidden xl:inline"><LiveBadge connected={connected} /></span>
+            {health && (
+              <span className="hidden lg:flex items-center gap-1.5 text-[11px] text-white/55 whitespace-nowrap"
                 title={`Redis ${health.redis ? 'on' : 'off'} · Kafka ${kafkaUp ? 'on' : 'off'}${off.length ? ` · off: ${off.join(', ')}` : ''}`}>
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: health.redis && kafkaUp ? '#0aac23' : '#dc3c3d' }} />
-                {on}/{all.length} services on
+                {services.filter(Boolean).length}/{services.length} services
               </span>
-            );
-          })()}
-          <div className="ml-auto hidden 2xl:flex items-center gap-3 text-[11px] text-white/55">
-            <Dot ok={health?.redis} label="Redis" />
-            <Dot ok={health ? kafkaUp : undefined} label="Kafka" />
-            {health?.features && Object.entries(health.features).map(([k, v]) => <Dot key={k} ok={v} label={FEATURE_LABEL[k] ?? k} />)}
+            )}
+            <OfficerButton mode={health?.auth} />
           </div>
         </div>
       </header>
-      <main className="max-w-7xl mx-auto px-4 md:px-6 py-6">
-        {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} />}
-        {tab === 'region' && <RegionView onOpenArea={open} regionId={region} onSelectRegion={(id) => navigate(`#/app/region/${id}`)} />}
-        {tab === 'boundaries' && <BoundaryView />}
-        {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} />}
-        {tab === 'dashboard' && <DashboardView onOpen={open} />}
-        {tab === 'report' && <ReportView />}
-      </main>
-    </div>
-  );
-}
 
-function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
-  const color = ok === undefined ? '#9c9c9c' : ok ? '#0aac23' : '#6b7280';
-  return (
-    <span className="flex items-center gap-1 whitespace-nowrap" title={`${label}: ${ok === undefined ? 'checking' : ok ? 'on' : 'off — add its key in .env'}`}>
-      <span className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />
-      <span className={ok ? 'text-white/70' : 'text-white/35 line-through decoration-white/20'}>{label}</span>
-    </span>
+      <main className="max-w-[1440px] mx-auto px-4 md:px-6 py-6">
+        <AnimatePresence mode="wait">
+          <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
+            {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} onOpen={open} />}
+            {tab === 'region' && <RegionView onOpenArea={open} regionId={region} onSelectRegion={(id) => navigate(`#/app/region/${id}`)} />}
+            {tab === 'boundaries' && <BoundaryView />}
+            {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} />}
+            {tab === 'dashboard' && <DashboardView onOpen={open} />}
+            {tab === 'accuracy' && <AccuracyView onOpen={open} />}
+            {tab === 'system' && <SystemView />}
+            {tab === 'report' && <ReportView />}
+          </motion.div>
+        </AnimatePresence>
+      </main>
+
+      <div className="fixed bottom-4 right-4 z-[1200] space-y-2 w-[340px] max-w-[calc(100vw-2rem)]" aria-live="polite">
+        <AnimatePresence>
+          {toasts.map((a) => (
+            <motion.div key={a.id} initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }}
+              className="glass p-3 border-l-4 shadow-2xl" style={{ borderLeftColor: PRIORITY_META[a.severity].color }}>
+              <div className="flex items-start gap-2">
+                <Bell size={15} className="mt-0.5 shrink-0" style={{ color: PRIORITY_META[a.severity].color }} />
+                <button className="text-left flex-1" onClick={() => open(a.aoi_id)}>
+                  <div className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: PRIORITY_META[a.severity].color }}>{PRIORITY_META[a.severity].label} alert</div>
+                  <div className="text-sm font-medium">{a.title}</div>
+                </button>
+                <button className="icon-btn p-1" onClick={() => setToasts((t) => t.filter((x) => x.id !== a.id))} aria-label="Dismiss"><X size={13} /></button>
+              </div>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+    </div>
   );
 }

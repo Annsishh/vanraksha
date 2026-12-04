@@ -122,7 +122,7 @@ describe('dashboard and health', () => {
 
   it('health reports Redis and extra facts', async () => {
     const { call } = await start({ health: async () => ({ features: { firms: false } }) });
-    expect(await (await call('/api/health')).json()).toEqual({ redis: true, features: { firms: false } });
+    expect(await (await call('/api/health')).json()).toEqual({ redis: true, auth: 'open', features: { firms: false } });
   });
 });
 

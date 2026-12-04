@@ -108,6 +108,8 @@ export interface LandChangeResult {
   /** PNG (RGBA, transparent where unchanged), base64 — overlay for the after image. */
   changeMapBase64: string;
   method: string;
+  /** Changed pixels removed by accuracy filters (cropland reference, deciduous leaf-off), km² by reason. */
+  excluded?: { reason: string; sqKm: number }[];
 }
 
 const pixelAt = (s: BandStack, i: number): PixelBands => ({
@@ -202,6 +204,41 @@ export function analyzeLandChangeDetailed(
     method: 'Sentinel-2 spectral change rules (NDVI, NBR, MNDWI, NDBI, BSI) — indicative',
   };
   return { result, labels, width, height };
+}
+
+/**
+ * Drops changed pixels for which `drop(i, cls)` is true and recomputes the
+ * class areas and change map. Used by the accuracy filters: an independent
+ * land-cover map (cropland harvest is not deforestation) and the seasonal
+ * check (deciduous leaf-off is not logging). The dropped area is recorded
+ * under `excluded` so the report can say what was filtered and why.
+ */
+export function excludeChanges(d: LandChangeDetailed, drop: (i: number, cls: ChangeClass) => boolean, reason: string): LandChangeDetailed {
+  const { width, height } = d;
+  const labels = new Uint8Array(d.labels);
+  let removed = 0;
+  for (let i = 0; i < labels.length; i++) {
+    if (labels[i] && drop(i, CHANGE_CLASSES[labels[i] - 1])) { labels[i] = 0; removed++; }
+  }
+  if (!removed) return d;
+  const r = d.result;
+  const validPixels = Math.round(r.validShare * width * height);
+  const counts = new Array(CHANGE_CLASSES.length + 1).fill(0);
+  for (let i = 0; i < labels.length; i++) counts[labels[i]]++;
+  const classes = Object.fromEntries(CHANGE_CLASSES.map((c, k) => [c, {
+    pixels: counts[k + 1],
+    area_sqkm: counts[k + 1] * r.pixelAreaSqKm,
+    share: validPixels ? counts[k + 1] / validPixels : 0,
+  }])) as Record<ChangeClass, ClassArea>;
+  return {
+    width, height, labels,
+    result: {
+      ...r,
+      classes,
+      changeMapBase64: renderChangeMap(Array.from(labels, (k) => (k ? CHANGE_CLASSES[k - 1] : null)), width, height),
+      excluded: [...(r.excluded ?? []), { reason, sqKm: removed * r.pixelAreaSqKm }],
+    },
+  };
 }
 
 /** Runs classifyPixel over a crop pair and summarises areas per class. */

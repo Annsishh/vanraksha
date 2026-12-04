@@ -122,3 +122,50 @@ export class DeforestationConsumer {
     console.log(`[Kafka] Consumer listening on: ${this.topics.join(', ')}`);
   }
 }
+
+export interface TopicLag {
+  topic: string;
+  groupId: string;
+  partitions: { partition: number; high: number; committed: number; lag: number }[];
+  /** Messages produced but not yet processed by the group. */
+  lag: number;
+  /** Total messages ever written to the topic (sum of high watermarks). */
+  produced: number;
+}
+
+/** Pure: lag per partition from topic offsets and the group's committed offsets. */
+export function computeLag(
+  topic: string, groupId: string,
+  topicOffsets: { partition: number; high: string; low: string }[],
+  committed: { partition: number; offset: string }[],
+): TopicLag {
+  const partitions = topicOffsets.map((t) => {
+    const high = Number(t.high), low = Number(t.low);
+    const c = Number(committed.find((x) => x.partition === t.partition)?.offset ?? -1);
+    // -1 = group never committed: everything since the start offset is pending
+    const done = c >= 0 ? c : low;
+    return { partition: t.partition, high, committed: c, lag: Math.max(0, high - done) };
+  });
+  return {
+    topic, groupId, partitions,
+    lag: partitions.reduce((a, p) => a + p.lag, 0),
+    produced: partitions.reduce((a, p) => a + p.high, 0),
+  };
+}
+
+/** Consumer lag for each (group, topic) — what is queued but not yet handled. */
+export async function consumerLag(groups: { groupId: string; topic: string }[]): Promise<TopicLag[]> {
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    return await Promise.all(groups.map(async ({ groupId, topic }) => {
+      const [offsets, committed] = await Promise.all([
+        admin.fetchTopicOffsets(topic),
+        admin.fetchOffsets({ groupId: topicName(groupId), topics: [topic] }),
+      ]);
+      return computeLag(topic, groupId, offsets, committed[0]?.partitions ?? []);
+    }));
+  } finally {
+    await admin.disconnect();
+  }
+}

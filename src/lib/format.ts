@@ -78,15 +78,6 @@ export function timeAgo(iso: string | undefined | null, now = Date.now()): strin
 export const mapsLink = (c: { lat: number; lng: number }) =>
   `https://www.google.com/maps?q=${c.lat.toFixed(5)},${c.lng.toFixed(5)}&t=k`;
 
-/** Demo locations — each was run through the live pipeline before being listed. */
-export interface Preset { name: string; region: string; lat: number; lng: number; shows: string; }
-export const PRESETS: Preset[] = [
-  { name: 'Sandur iron-ore belt', region: 'Ballari, Karnataka', lat: 15.0583, lng: 76.6271, shows: 'Mining expansion into scrub forest' },
-  { name: 'Kudremukh', region: 'Western Ghats, Karnataka', lat: 13.2, lng: 75.3, shows: 'Reserve forest + World Heritage Site' },
-  { name: 'Kodagu coffee hills', region: 'Western Ghats, Karnataka', lat: 12.5, lng: 75.8, shows: 'Filters out a false YOLO detection' },
-];
-
-
 /** Legal verdict — status colours, always shown with a text label and icon. */
 export const VERDICT_META: Record<LegalVerdict, { label: string; color: string; blurb: string }> = {
   likely_illegal: { label: 'Likely illegal', color: '#dc3c3d', blurb: 'Clearing in a restricted zone or beyond a lease boundary, with no permit on file' },

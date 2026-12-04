@@ -60,8 +60,14 @@ A crew can clear a hectare in two days and leave. Comparing with last year alone
   "Likely illegal" makes the area at least high priority. Clearing that is permitted stays at medium priority.
 - **Region scans.** Draw a rectangle of up to 64 tiles (~105 km²). It is split into 1.28 km tiles, and Kafka fans them out over a 4-partition topic to parallel workers. In testing, 12 tiles over the Sandur belt were screened in 17 s. Any tile that lost more than 1 ha gets a full scan automatically and joins the watchlist.
 
+- **Accuracy filters and an evidence score.** Pixels that both ESA WorldCover and Esri/IO land cover call cropland or built-up are excluded (harvests are not deforestation). A 13-month NDVI profile flags deciduous forest, so leaf-off browning is not reported as loss. Every scan gets a 0–95 evidence score from independent signals (year-over-year spectral change, pass-to-pass change, radar, YOLO, FIRMS, a repeat on the previous scan). Alerts need two signals, or one signal with a score of at least `MIN_ALERT_CONFIDENCE`.
+- **Measured accuracy.** Officers mark each alert *confirmed*, *false alarm* or *unsure* after a field visit. The Accuracy tab computes precision from those verdicts and recall from confirmed citizen reports inside watched areas.
+- **Local carbon.** CO₂ uses the Harmonized Global Biomass map sampled in the tile, not a national average, whenever it is available.
+
 The app also has:
-- a **dashboard**: map of all watched areas by priority, and totals by state;
+- a **dashboard**, updated live over Server-Sent Events: KPIs with trends, tracked loss over 30/60/90 days, alerts per day by severity, causes, confidence trend, a live activity feed, an alert map and totals by state;
+- a **System tab**: median and p95 scan time, time per pipeline stage, throughput, Kafka consumer lag per topic, shared-cache hit rates and Redis status;
+- **live forest-fire hotspots** (NOAA-20 VIIRS, last 24 h) on the Scan page, with cropland fires filtered out by land cover;
 - a **PDF report** for each area;
 - **citizen reports**: geotagged photo upload, with GPS read from the photo, linked to nearby watched areas.
 
@@ -112,6 +118,10 @@ Region scan: POST /api/regions → N tile jobs on region-tile-jobs (4 partitions
           → tile loss ≥ 1 ha → new watch + job on area-monitoring-requests (full scan)
 ```
 
+Live updates: every write publishes to the Redis channel `canopywatch:live`. `GET /api/stream` relays it to browsers as Server-Sent Events, including the stage-by-stage progress of each scan.
+
+Speed: satellite crops (immutable per scene) and slow context lookups are cached in Redis and shared by all workers. Cloud checks run in parallel batches. Overpass mirrors are raced in parallel. Optional context gets 8 s. A cold scan of a new area takes about 7–10 s, and a rescan about 1–2 s (YOLO excluded), down from 30–100 s.
+
 Every external call has a timeout and fails soft. If one source is down (Overpass often is), the scan still finishes and lists that source under *source errors*. A scan never leaves the UI spinning: it always ends as `done` or `failed`.
 
 ### Why Sentinel-2 and not ISRO imagery?
@@ -129,6 +139,7 @@ cp .env.example .env          # set ROBOFLOW_API_KEY (required)
 npm run dev                   # → http://localhost:3000
 npm test                      # unit + API tests
 npm run lint                  # type check
+npm run smoke                 # live end-to-end check against the real satellite APIs
 ```
 
 Wait about 10 s after `docker compose up` so Kafka is ready.
@@ -144,6 +155,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `ALERT_VOICE_TO` (+ Twilio keys, `TWILIO_VOICE_FROM`) | Voice-call alerts | No calls |
 | `ALERT_LANGUAGE` (`en` / `hi` / `kn`) | Alert language | English |
 | `PUBLIC_URL` | "Report:" link in alerts | No link in alerts |
+| `OFFICER_PIN`, `AUTH_SECRET` | Officer sign-in: deleting, uploading boundaries, verifying alerts | Open mode: anyone can do these (a warning is logged) |
 
 `/api/health` and the header of the app show which of these are active. See `.env.example` for the tuning options (`RESCAN_INTERVAL_HOURS`, `ALERT_GROWTH_PCT`, `MIN_PATCH_SQKM`, `CARBON_TC_PER_HA`, `KAFKA_TOPIC_PREFIX`).
 
@@ -162,6 +174,12 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `POST /api/regions` `{name, bounds:{south,west,north,east}}` · `GET /api/regions[/:id]` · `GET /api/regions/:id/tiles/:i/images` · `DELETE /api/regions/:id` | Region scans |
 | `POST /api/boundaries` `{kind, name?, note?, text (GeoJSON/KML) \| geojson}` · `GET /api/boundaries` · `DELETE /api/boundaries/:id` | Leases, approved diversions, reserved forest, no-go zones |
 | `POST /api/reports` (multipart, photo ≤ 8 MB) · `GET /api/reports` · `GET /api/reports/:id/photo` | Citizen reports |
+| `GET /api/stream` | Server-Sent Events: scan progress, alerts, watches, reports, verifications |
+| `POST /api/auth/login` `{pin}` · `GET /api/auth/me` | Officer sign-in (token in `Authorization: Bearer`) |
+| `POST /api/alerts/:id/verify` · `POST /api/reports/:id/verify` `{verdict, note?}` | Field verification (officer) |
+| `GET /api/accuracy` | Precision, recall, F1, weekly precision, pending checks |
+| `GET /api/dashboard/series?days=30` · `GET /api/stats` | Dashboard time series; headline live stats |
+| `GET /api/system` · `GET /api/hotspots` | Pipeline metrics, Kafka lag, cache; live VIIRS hotspots |
 
 ---
 
@@ -171,8 +189,8 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 - **Legal verdicts** are only as complete as the boundaries on file. Lease and diversion maps have to be uploaded (they are not open data nationally). Treat a verdict as a lead for an officer, not a legal finding.
 - **Selective logging** (single trees under a closed canopy) is still the hardest case for 10 m imagery.
 - **Tile size.** The YOLO model works best on about 1.28 km tiles, so each watched point covers about 1.6 km².
-- **Estimates.** CO₂ is an upper bound: it uses the India average carbon stock and assumes all lost pixels were forest. Flood risk is an indicative heuristic, not a hydrological model.
+- **Estimates.** CO₂ uses local biomass where available (otherwise the India average) and assumes all lost pixels were forest, so treat it as an upper bound. Flood risk is an indicative heuristic, not a hydrological model.
 - **Production gaps.**
-  - No authentication (a single default user).
+  - Officer sign-in is a single shared PIN, not per-user accounts.
   - Redis is the store, so enable AOF persistence.
   - Kafka runs with one replica.

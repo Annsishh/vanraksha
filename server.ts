@@ -1,37 +1,48 @@
 import 'dotenv/config';
+import axios from 'axios';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './backend/app';
-import { processMonitoringJob, runJobOnce } from './backend/pipeline';
+import { processMonitoringJob, runJobOnce, type MonitoringJob } from './backend/pipeline';
 import {
-  DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS,
+  DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS, consumerLag,
+  type TopicLag,
 } from './backend/distributed/kafka_wrapper';
 import { RedisWatcherState } from './backend/distributed/redis_wrapper';
+import { RedisSharedCache, cachingHttp, memo, pointKey, sha1, cacheStats } from './backend/distributed/shared_cache';
 import {
-  fetchTimeseriesImages, fetchBands, findRecentClearPair, selectClearestScene, DEFAULT_AOI_SIZE_KM,
+  fetchTimeseriesImages, fetchBands, findRecentClearPair, selectClearestScene, fetchNdviSeries, DEFAULT_AOI_SIZE_KM,
+  type HttpClient,
 } from './backend/data_fetcher/sentinel_fetcher';
 import { fetchRadarStack } from './backend/data_fetcher/sentinel1_fetcher';
 import { processRegionTile } from './backend/regions';
 import { detectDeforestationSegments, getRoboflowApiKey } from './backend/ai/yolo_engine';
-import { getIsroContext } from './backend/sources/bhuvan';
+import { getIsroContext, stateAt } from './backend/sources/bhuvan';
 import { getOsmContext, getExposureContext } from './backend/sources/overpass';
 import { getFireHotspots, getFirmsKey } from './backend/sources/firms';
 import { getTerrain, getRainfall, getElevations } from './backend/sources/openmeteo';
 import { getProtectedAreas, getProtectedBoundaries } from './backend/sources/wdpa';
+import { getLandcoverReference, coverAtPoint, findItem } from './backend/sources/landcover';
+import { getBiomassCarbon } from './backend/sources/biomass';
+import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { onScanComplete } from './backend/alerts/evaluate';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels } from './backend/alerts/channels';
 import { rescanSweep, fireSweep, startScheduler } from './backend/scheduler';
+import { authConfig } from './backend/auth';
 import type { AlertEvent } from './backend/store';
 
 const PORT = Number(process.env.PORT) || 3000;
 /** Bands are 10 m/pixel natively → one pixel per 10 m of tile. */
 const BAND_SIZE_PX = Math.round((DEFAULT_AOI_SIZE_KM * 1000) / 10);
+const DAY = 24 * 3600;
 
 async function startServer() {
   // Fail fast on a missing/placeholder key instead of failing every job later
   getRoboflowApiKey();
+  const auth = authConfig();
+  if (!auth.pin) console.warn('[Auth] OFFICER_PIN not set — officer-only actions are open to everyone (development mode)');
 
   const store = new RedisWatcherState();
   const producer = new DeforestationProducer();
@@ -41,47 +52,92 @@ async function startServer() {
   const channels = defaultChannels();
   const publish = (event: AlertEvent) => producer.send(event, EVENTS_TOPIC);
 
+  // ── Speed: one Redis cache shared by every worker ─────────────────────────
+  const cache = new RedisSharedCache(store.redis);
+  const http: HttpClient = cachingHttp(axios, cache);           // immutable satellite crops
+  const lcItem = memo(cache, 'lcitem', 30 * DAY, (collection: string, c: { lat: number; lng: number }) => findItem(collection, c, http),
+    (collection, c) => `${collection}|${pointKey(c, 2)}`);
+  const detect = memo(cache, 'yolo', 30 * DAY, detectDeforestationSegments,
+    (img, geom) => `${sha1(img)}|${JSON.stringify(geom)}`);
+  const ctx = {
+    isro: memo(cache, 'isro', 30 * DAY, getIsroContext, (c) => pointKey(c)),
+    protectedAreas: memo(cache, 'wdpa', 30 * DAY, (c: { lat: number; lng: number }) => getProtectedAreas(c), (c) => pointKey(c)),
+    protectedBoundaries: memo(cache, 'wdpab', 30 * DAY, (b: Parameters<typeof getProtectedBoundaries>[0]) => getProtectedBoundaries(b)),
+    osm: memo(cache, 'osm', 7 * DAY, (c: { lat: number; lng: number }) => getOsmContext(c), (c) => pointKey(c)),
+    exposure: memo(cache, 'exposure', 7 * DAY, (c: { lat: number; lng: number }) => getExposureContext(c), (c) => pointKey(c)),
+    terrain: memo(cache, 'terrain', 30 * DAY, (c: { lat: number; lng: number }) => getTerrain(c), (c) => pointKey(c)),
+    rainfall: memo(cache, 'rain', 3 * 3600, (c: { lat: number; lng: number }) => getRainfall(c), (c) => pointKey(c, 2)),
+    elevations: memo(cache, 'elev', 30 * DAY, (p: { lat: number; lng: number }[]) => getElevations(p)),
+    biomass: memo(cache, 'biomass', 365 * DAY, (b: Parameters<typeof getBiomassCarbon>[0]) => getBiomassCarbon(b, http)),
+    coverAt: memo(cache, 'cover', 30 * DAY, (c: { lat: number; lng: number }) => coverAtPoint(c, http, lcItem), (c) => pointKey(c)),
+    stateAt: memo(cache, 'state', 365 * DAY, (c: { lat: number; lng: number }) => stateAt(c), (c) => pointKey(c, 2)),
+  };
+
   // Scan worker: consumes monitoring jobs and runs the full pipeline.
   // processMonitoringJob never throws — failures are stored as status 'failed'.
   // runJobOnce: Kafka is at-least-once; a Redis claim on jobId makes the worker idempotent.
-  await scanWorker.onMessage((message) => runJobOnce(message, (id, ttl) => store.claimJob(id, ttl), (job) =>
-    processMonitoringJob(job, {
-      fetchTimeseries: (coords) => fetchTimeseriesImages(coords),
-      detect: (img, geom) => detectDeforestationSegments(img, geom),
-      fetchBands: (sceneId, bbox) => fetchBands(sceneId, bbox, BAND_SIZE_PX),
-      fetchRecentPair: (coords) => findRecentClearPair(coords),
-      fetchRadar: (coords) => fetchRadarStack(coords),
-      store,
-      context: {
-        isro: (coords, corners) => getIsroContext(coords, corners),
-        protectedAreas: (coords) => getProtectedAreas(coords),
-        osm: (coords) => getOsmContext(coords),
-        fires: (coords) => getFireHotspots(coords),
-        terrain: (coords) => getTerrain(coords),
-        rainfall: (coords) => getRainfall(coords),
-        exposure: (coords) => getExposureContext(coords),
-        elevations: (points) => getElevations(points),
-        protectedBoundaries: (bbox) => getProtectedBoundaries(bbox),
-        userBoundaries: (bbox) => store.boundariesIn(bbox),
-      },
-      afterScan: async (record) => { await onScanComplete(record, { store, publisher: { publish } }); },
-    })
-  ).then(() => undefined));
+  await scanWorker.onMessage(async (message: MonitoringJob) => {
+    const outcome = await runJobOnce(message, (id, ttl) => store.claimJob(id, ttl), async (job) => {
+      const started = Date.now();
+      return processMonitoringJob(job, {
+        fetchTimeseries: (coords) => fetchTimeseriesImages(coords, {}, http),
+        detect,
+        fetchBands: (sceneId, bbox) => fetchBands(sceneId, bbox, BAND_SIZE_PX, http),
+        fetchRecentPair: (coords) => findRecentClearPair(coords, {}, http),
+        fetchRadar: (coords) => fetchRadarStack(coords, {}, http),
+        fetchLandcover: (coords, bbox, size) => getLandcoverReference(coords, bbox, size, http, lcItem),
+        fetchNdviSeries: (coords) => fetchNdviSeries(coords, {}, http),
+        fetchBiomass: (bbox) => ctx.biomass(bbox),
+        previousLoss: async (id) => (await store.getScanSummaries(id, 1))[0]?.lostSqKm ?? null,
+        bandSizePx: BAND_SIZE_PX,
+        onProgress: (aoi_id, progress) => {
+          void store.publishLive({ type: 'scan', aoi_id, status: 'processing', progress, at: new Date().toISOString() });
+        },
+        store,
+        context: {
+          isro: (coords, corners) => ctx.isro(coords, corners),
+          protectedAreas: ctx.protectedAreas,
+          osm: ctx.osm,
+          fires: (coords) => getFireHotspots(coords),
+          terrain: ctx.terrain,
+          rainfall: ctx.rainfall,
+          exposure: ctx.exposure,
+          elevations: ctx.elevations,
+          protectedBoundaries: ctx.protectedBoundaries,
+          userBoundaries: (bbox) => store.boundariesIn(bbox),
+        },
+        afterScan: async (record) => {
+          const ms = record.timings?.total ?? Date.now() - started;
+          const status = record.status === 'done' ? 'done' : 'failed';
+          await Promise.all([
+            store.recordScanMetric({ aoi_id: record.aoi_id, at: new Date().toISOString(), status, ms, timings: record.timings, priority: record.priority }),
+            store.incrCounter(status === 'done' ? 'scans_done' : 'scans_failed'),
+          ]).catch((err) => console.warn('[Metrics] could not record scan:', err.message));
+          await onScanComplete(record, { store, publisher: { publish } });
+        },
+      });
+    });
+    if (outcome === 'duplicate') await store.incrCounter('duplicates_skipped').catch(() => {});
+  });
 
   // Region workers: screen tiles in parallel (one per partition); flagged tiles → full scan jobs
   await regionWorker.onMessage(async (job) => {
     await processRegionTile(job, {
       store,
       screen: {
-        selectScene: (coords, bbox, window, opts) => selectClearestScene(coords, bbox, window, opts),
-        fetchBands: (sceneId, bbox, size) => fetchBands(sceneId, bbox, size),
+        selectScene: (coords, bbox, window, opts) => selectClearestScene(coords, bbox, window, opts, http),
+        fetchBands: (sceneId, bbox, size) => fetchBands(sceneId, bbox, size, http),
       },
       enqueue: (scanJob) => producer.send(scanJob),
     });
+    await store.incrCounter('region_tiles').catch(() => {});
   });
 
   // Notifier: Redis dedup + Telegram / WhatsApp / SMS fan-out
-  await notifier.onMessage(async (event: AlertEvent) => { await handleAlertEvent(event, { store, channels }); });
+  await notifier.onMessage(async (event: AlertEvent) => {
+    await handleAlertEvent(event, { store, channels });
+    await store.incrCounter('alert_events').catch(() => {});
+  });
 
   startScheduler({
     rescan: () => rescanSweep({ store, enqueue: (job) => producer.send(job) }),
@@ -92,14 +148,50 @@ async function startServer() {
     }),
   });
 
+  // Kafka lag is cheap but needs an admin round-trip — refresh at most every 5 s
+  let lagCache: { at: number; value: TopicLag[] | { error: string } } | null = null;
+  const lag = async () => {
+    if (lagCache && Date.now() - lagCache.at < 5000) return lagCache.value;
+    const value = await consumerLag([
+      { groupId: 'canopywatch-workers', topic: KAFKA_TOPIC },
+      { groupId: 'canopywatch-region-workers', topic: REGION_TOPIC },
+      { groupId: 'canopywatch-notifier', topic: EVENTS_TOPIC },
+      { groupId: 'canopywatch-notifier', topic: FIRE_TOPIC },
+    ]).catch((err) => ({ error: (err as Error).message }));
+    lagCache = { at: Date.now(), value };
+    return value;
+  };
+
+  // Hotspots change through the day; refresh every 15 min
+  let hotspotCache: { at: number; value: Promise<HotspotFeed> } | null = null;
+  const hotspots = () => {
+    if (!hotspotCache || Date.now() - hotspotCache.at > 15 * 60e3) {
+      const value = getHotspots({ coverAt: ctx.coverAt, stateAt: ctx.stateAt });
+      value.catch(() => { hotspotCache = null; });
+      hotspotCache = { at: Date.now(), value };
+    }
+    return hotspotCache.value;
+  };
+
   const app = createApp({
     store,
     producer,
     regionTopic: REGION_TOPIC,
+    auth,
+    hotspots,
     alerts: {
       languages: () => Object.fromEntries(channels.filter((c) => c.enabled).map((c) => [c.name, c.lang ?? 'en'])),
       sendTest: (lang) => sendTestAlert(channels, lang),
     },
+    system: async () => ({
+      kafka: {
+        lag: await lag(),
+        consumers: { scanWorker: scanWorker.isRunning, regionWorker: regionWorker.isRunning, notifier: notifier.isRunning },
+        producer: producer.isConnected,
+        regionPartitions: REGION_PARTITIONS,
+      },
+      cache: cacheStats,
+    }),
     health: async () => ({
       kafka: { producer: producer.isConnected, scanWorker: scanWorker.isRunning, notifier: notifier.isRunning, regionWorker: regionWorker.isRunning },
       features: {

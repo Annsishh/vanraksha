@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import jpeg from 'jpeg-js';
 import { renderChangeMap } from '../backend/analysis/land_change';
 import { parseRoute } from '../src/lib/route';
-import { fmtHa, fmtTonnes, fmtPct, timeAgo, mapsLink, PRESETS, CLASS_ORDER, CLASS_META, PRIORITY_META } from '../src/lib/format';
+import { fmtHa, fmtTonnes, fmtPct, timeAgo, mapsLink, CLASS_ORDER, CLASS_META, PRIORITY_META } from '../src/lib/format';
+import * as format from '../src/lib/format';
+import { parseRoute as route } from '../src/lib/route';
 import { CHANGE_CLASSES, CHANGE_COLORS } from '../backend/analysis/land_change';
 import { buildReportPdf, pdfSafe } from '../src/lib/pdf';
 import { LOSS_BINS, lossColor, VERDICT_META, BOUNDARY_GROUP } from '../src/lib/format';
@@ -49,11 +51,12 @@ describe('format helpers', () => {
   it('labels every priority (status colour is never used alone)', () => {
     for (const m of Object.values(PRIORITY_META)) expect(m.label).toBeTruthy();
   });
-  it('lists demo presets inside India', () => {
-    for (const p of PRESETS) {
-      expect(p.lat).toBeGreaterThan(6); expect(p.lat).toBeLessThan(37);
-      expect(p.lng).toBeGreaterThan(68); expect(p.lng).toBeLessThan(98);
-    }
+  it('ships no hard-coded demo locations (start points come from live hotspots and the watchlist)', () => {
+    expect('PRESETS' in format).toBe(false);
+  });
+  it('routes to the new Accuracy and System tabs', () => {
+    expect(route('#/app/accuracy')).toEqual({ page: 'app', tab: 'accuracy' });
+    expect(route('#/app/system')).toEqual({ page: 'app', tab: 'system' });
   });
 });
 

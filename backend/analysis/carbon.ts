@@ -17,17 +17,34 @@ export interface CarbonEstimate {
   co2Tonnes: number;
   tcPerHa: number;
   method: string;
+  /** 'local' = biomass measured at this tile; 'national' = ISFR India average (all pools). */
+  basis?: 'local' | 'national';
+  /** Upper bound using the ISFR all-pools average (includes soil carbon, not all of which is released). */
+  co2UpperTonnes?: number;
 }
 
-export function estimateCarbon(lostSqKm: number, tcPerHa = DEFAULT_CARBON_TC_PER_HA): CarbonEstimate {
+/**
+ * CO₂ from forest loss. With `local` biomass carbon (t C/ha measured at the
+ * tile) the estimate is site-specific: biomass is what clearing releases.
+ * Without it, falls back to the ISFR national all-pools average as an upper bound.
+ */
+export function estimateCarbon(lostSqKm: number, tcPerHa = DEFAULT_CARBON_TC_PER_HA, local?: { tcPerHa: number; source: string } | null): CarbonEstimate {
   const lostHa = Math.max(0, lostSqKm) * 100;
-  const carbonTonnes = lostHa * tcPerHa;
-  const co2Tonnes = carbonTonnes * CO2_PER_C;
+  const upper = lostHa * tcPerHa * CO2_PER_C;
+  if (local && Number.isFinite(local.tcPerHa)) {
+    const carbonTonnes = lostHa * local.tcPerHa;
+    return {
+      lostHa, carbonTonnes, co2Tonnes: carbonTonnes * CO2_PER_C, tcPerHa: local.tcPerHa, basis: 'local', co2UpperTonnes: upper,
+      method: `Lost ha × ${local.tcPerHa.toFixed(1)} t C/ha biomass carbon measured at this tile (${local.source}) × 44/12`,
+    };
+  }
   return {
     lostHa,
-    carbonTonnes,
-    co2Tonnes,
+    carbonTonnes: lostHa * tcPerHa,
+    co2Tonnes: upper,
     tcPerHa,
+    basis: 'national',
+    co2UpperTonnes: upper,
     method: `Lost ha × ${tcPerHa} t C/ha (India average, ISFR 2021) × 44/12 — upper-bound estimate`,
   };
 }

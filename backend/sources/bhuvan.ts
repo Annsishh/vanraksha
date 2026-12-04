@@ -113,3 +113,10 @@ export async function getIsroContext(
 }
 
 const titleCase = (s: string) => s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** Indian state at a point (ISRO Bhuvan), or null outside India. */
+export async function stateAt(coords: Coords, http: HttpClient = axios): Promise<string | null> {
+  const props = await featureInfoAt('basemap:INDIA_STATE', coords, http);
+  const state = props?.Name ?? props?.NAME ?? props?.name ?? null;
+  return state ? titleCase(state) : null;
+}

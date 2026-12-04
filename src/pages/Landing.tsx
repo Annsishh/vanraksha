@@ -3,8 +3,13 @@ import {
   Landmark, ShieldCheck, Map as MapIcon, Camera, FileText, Mountain, Database, Radio, Server, Send, Clock,
   Timer, Radar, Grid3x3, Gavel,
 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Logo } from './Logo';
-import { CLASS_META } from '../lib/format';
+import { CLASS_META, DRIVER_META, PRIORITY_META, fmtHa, fmtTonnes, timeAgo } from '../lib/format';
+import { api, type LiveStats } from '../lib/api';
+import { useLiveEvent } from '../lib/live';
+import { CountUp } from '../components/ui';
+import type { DriverType } from '../../backend/analysis/drivers';
 
 const STEPS = [
   { icon: MapIcon, title: 'Drop a pin', text: 'Pick any forest in India on the map, or type coordinates. It joins your watchlist and is rescanned automatically.' },
@@ -45,8 +50,13 @@ const SOURCES = [
 
 export function Landing({ navigate }: { navigate: (hash: string) => void }) {
   const launch = () => navigate('#/app/scan');
+  const [stats, setStats] = useState<LiveStats | null>(null);
+  const load = () => api.stats().then(setStats).catch(() => {});
+  useEffect(() => { load(); }, []);
+  useLiveEvent(['scan', 'alert', 'watch', 'verification'], () => { load(); });
   return (
-    <div className="min-h-screen bg-[#0b0f0c] text-white">
+    <div className="min-h-screen text-white">
+      <div className="app-bg" aria-hidden />
       {/* Nav */}
       <header className="sticky top-0 z-50 border-b border-white/5 bg-[#0b0f0c]/85 backdrop-blur">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
@@ -82,22 +92,26 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
             </div>
             <p className="text-xs text-white/40">Free to use · no sign-up · open data sources</p>
           </div>
-          <HeroVisual />
+          <HeroVisual stats={stats} onOpen={(id) => navigate(`#/app/area/${id}`)} onLaunch={launch} />
         </div>
       </section>
 
-      {/* Facts strip */}
+      {/* Live numbers — straight from Redis, refreshed as scans and alerts happen */}
       <section className="border-y border-white/5 bg-white/[0.02]">
-        <div className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
+        <div className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-2 md:grid-cols-5 gap-6 text-center">
           {[
-            ['10 m', 'Sentinel-2 resolution'],
-            ['~5 days', 'between satellite passes'],
-            ['6', 'kinds of land change'],
-            ['7', 'open data sources, incl. ISRO'],
-          ].map(([v, l]) => (
-            <div key={l}><div className="text-3xl font-bold text-emerald-400">{v}</div><div className="text-xs text-white/50 mt-1">{l}</div></div>
+            [stats ? <CountUp value={stats.watched} /> : '—', 'forest areas under watch'],
+            [stats ? <CountUp value={stats.scans24h} /> : '—', 'scans in the last 24 h'],
+            [stats?.medianScanSec != null ? `${stats.medianScanSec} s` : '—', 'median scan time'],
+            [stats ? <CountUp value={stats.lostHa} format={(v) => fmtHa(v / 100)} /> : '—', 'new forest loss tracked'],
+            [stats?.precision != null ? `${Math.round(stats.precision * 100)}%` : '—', stats?.verified ? `precision · ${stats.verified} field checks` : 'field-verified precision'],
+          ].map(([v, l], i) => (
+            <div key={i}><div className="text-3xl font-bold text-emerald-400 tabular-nums">{v}</div><div className="text-xs text-white/50 mt-1">{l}</div></div>
           ))}
         </div>
+        <p className="text-center text-[10px] text-white/30 pb-3 flex items-center justify-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full live-dot text-emerald-400 bg-emerald-400" /> live from the running system
+        </p>
       </section>
 
       {/* Problem */}
@@ -232,7 +246,7 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       {/* CTA */}
       <section className="max-w-6xl mx-auto px-6 py-20 text-center">
         <h2 className="text-3xl md:text-4xl font-bold tracking-tight">Put a forest on watch in under a minute.</h2>
-        <p className="text-white/60 mt-3">Try one of the demo locations — an iron-ore mine, a World Heritage reserve forest, or Coorg's coffee hills.</p>
+        <p className="text-white/60 mt-3">Start from today's live forest-fire hotspots, or click any forest in India.</p>
         <button onClick={launch} className="btn-primary px-6 py-3 text-base mt-8">Launch CanopyWatch <ArrowRight size={16} /></button>
       </section>
 
@@ -246,25 +260,42 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
   );
 }
 
-function HeroVisual() {
+/** The real highest-priority watched area right now (no illustration, no made-up numbers). */
+function HeroVisual({ stats, onOpen, onLaunch }: { stats: LiveStats | null; onOpen: (id: string) => void; onLaunch: () => void }) {
+  const f = stats?.featured;
+  if (!f) {
+    return (
+      <div className="relative glass p-6 text-center space-y-3">
+        <Satellite className="mx-auto text-emerald-400" size={36} />
+        <div className="text-lg font-semibold">{stats ? 'No area on watch yet' : 'Connecting to the live system…'}</div>
+        <p className="text-sm text-white/55">Drop a pin on any forest in India. The first scan takes seconds; from then on it is re-checked every pass.</p>
+        <button onClick={onLaunch} className="btn-primary">Start the first scan <ArrowRight size={14} /></button>
+      </div>
+    );
+  }
+  const p = PRIORITY_META[f.priority as keyof typeof PRIORITY_META] ?? PRIORITY_META.pending;
   return (
-    <div className="relative rounded-2xl border border-white/10 bg-white/[0.03] p-4 shadow-2xl shadow-emerald-900/20">
+    <div className="relative glass p-4 shadow-2xl shadow-emerald-900/20">
       <div className="flex items-center justify-between text-xs text-white/60 mb-3">
-        <span className="font-semibold text-white/80">Sandur iron-ore belt · Karnataka</span>
-        <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ color: '#f18a59', background: '#f18a5922', border: '1px solid #f18a5980' }}>● HIGH</span>
+        <span className="font-semibold text-white/85">{f.name}{f.state ? ` · ${f.state}` : ''}</span>
+        <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={{ color: p.color, background: `${p.color}22`, border: `1px solid ${p.color}80` }}>● {p.label.toUpperCase()}</span>
       </div>
-      <div className="grid grid-cols-6 grid-rows-6 gap-1 aspect-square rounded-lg overflow-hidden bg-[#13301f] p-1" aria-hidden>
-        {Array.from({ length: 36 }, (_, i) => {
-          const changed: Record<number, string> = { 8: '#e76624', 9: '#e76624', 14: '#e76624', 15: '#e76624', 16: '#d28e05', 21: '#e24d8b', 27: '#d28e05' };
-          return <div key={i} className="rounded-sm" style={{ background: changed[i] ? `${changed[i]}cc` : i % 5 === 0 ? '#1b4a2e' : i % 3 === 0 ? '#164027' : '#1a452b' }} />;
-        })}
-      </div>
+      <button onClick={() => onOpen(f.aoi_id)} className="block w-full rounded-lg overflow-hidden border border-white/10 aspect-[4/3] relative group">
+        <img alt={`Satellite view of ${f.name}`} className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity"
+          src={`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=${f.coords.lng - 0.009},${f.coords.lat - 0.007},${f.coords.lng + 0.009},${f.coords.lat + 0.007}&bboxSR=4326&imageSR=3857&size=640,480&format=jpg&f=image`} />
+        <span className="absolute inset-0 m-auto w-1/3 h-[43%] border-2 border-emerald-400/80 rounded-sm" aria-hidden />
+        <span className="absolute bottom-2 left-2 text-[10px] font-mono bg-black/60 rounded px-1.5 py-0.5">{f.coords.lat.toFixed(4)}°N, {f.coords.lng.toFixed(4)}°E</span>
+      </button>
       <div className="mt-3 space-y-1.5 text-xs">
-        <div className="flex items-center gap-2"><Pickaxe size={13} className="text-[#e76624]" /><span className="text-white/80">Mining expansion · 3.3 ha</span><span className="text-white/40">· OSM iron-ore quarry</span></div>
-        <div className="flex items-center gap-2"><Axe size={13} className="text-[#d28e05]" /><span className="text-white/80">Canopy loss · 1.1 ha</span><span className="text-white/40">· YOLO + spectral agree</span></div>
-        <div className="flex items-center gap-2"><Send size={13} className="text-emerald-400" /><span className="text-white/80">Alert raised once for rangers</span><span className="text-white/40">· Telegram / WhatsApp / SMS</span></div>
+        <div className="flex items-center gap-2"><Axe size={13} className="text-[#d28e05]" /><span className="text-white/85">New forest loss · {fmtHa(f.lostHa / 100)}</span></div>
+        {f.drivers.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap"><Pickaxe size={13} className="text-[#e76624]" />
+            {f.drivers.map((d) => <span key={d} className="text-white/75">{DRIVER_META[d as DriverType]?.label ?? d}</span>)}
+          </div>
+        )}
+        {f.confidence != null && <div className="flex items-center gap-2"><ShieldCheck size={13} className="text-emerald-400" /><span className="text-white/80">Evidence score {f.confidence}/100{f.confirmation ? ` · ${f.confirmation}` : ''}</span></div>}
       </div>
-      <p className="mt-3 text-[10px] text-white/35">Illustration based on a live scan of 15.058°N, 76.627°E (Dec 2025 → Nov 2026).</p>
+      <p className="mt-3 text-[10px] text-white/35">Live: the highest-priority area on the watchlist · scanned {timeAgo(f.scannedAt)} · {stats ? `${fmtTonnes(stats.co2Tonnes)} CO₂ tracked overall` : ''}</p>
     </div>
   );
 }

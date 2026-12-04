@@ -26,6 +26,8 @@ export const DEFAULT_MAX_CLOUD_FRACTION = Number(process.env.MAX_CLOUD_FRACTION)
 export const MAX_CANDIDATES_PER_WINDOW = 8;
 /** Stop searching a window early once a crop is at least this clear. */
 const GOOD_ENOUGH_CLOUD_FRACTION = 0.02;
+/** Cloud masks fetched concurrently per round. */
+export const CLOUD_CHECK_BATCH = 3;
 
 const SCL_SAMPLE_SIZE = 64; // SCL is 20 m/pixel → 64 px covers 1.28 km natively
 /**
@@ -276,17 +278,21 @@ export async function selectClearestScene(
       imageBase64: null, reason: 'No Sentinel-2 scenes in this window' };
   }
 
+  // Cloud checks run CLOUD_CHECK_BATCH at a time (they used to run one after
+  // another — 8 sequential round trips in a cloudy window). Candidates are
+  // sorted clearest-tile-first, so the first batch usually contains a winner.
   let best: { scene: SceneCandidate; cloud: number } | null = null;
-  for (const scene of candidates) {
-    let cloud: number;
-    try {
-      cloud = await fetchCloudFraction(scene.id, bbox, http);
-    } catch (err) {
+  for (let i = 0; i < candidates.length; i += CLOUD_CHECK_BATCH) {
+    const batch = candidates.slice(i, i + CLOUD_CHECK_BATCH);
+    const clouds = await Promise.all(batch.map((scene) => fetchCloudFraction(scene.id, bbox, http).catch((err) => {
       console.warn(`[S2] Cloud check failed for ${scene.id}: ${(err as Error).message}`);
-      continue;
-    }
-    if (!best || cloud < best.cloud) best = { scene, cloud };
-    if (cloud <= GOOD_ENOUGH_CLOUD_FRACTION) break;
+      return null;
+    })));
+    batch.forEach((scene, k) => {
+      const cloud = clouds[k];
+      if (cloud != null && (!best || cloud < best.cloud)) best = { scene, cloud };
+    });
+    if (best && (best as { cloud: number }).cloud <= GOOD_ENOUGH_CLOUD_FRACTION) break;
   }
 
   if (!best) {
@@ -369,6 +375,8 @@ export const RECENT_LOOKBACK_DAYS = 60;
 export const MIN_PASS_GAP_DAYS = 2;
 /** Cap on cloud checks while walking back through recent scenes. */
 const MAX_RECENT_CHECKS = 12;
+/** Recent-pass cloud checks fetched concurrently per round. */
+const RECENT_CHECK_BATCH = 4;
 
 export interface RecentPair { latest: WindowResult; previous: WindowResult; gapDays: number; }
 
@@ -392,15 +400,28 @@ export async function findRecentClearPair(
 
   const scenes = await searchScenes(coords, window, http, { by: 'newest', limit: 30 });
   const clear: { scene: SceneCandidate; cloud: number }[] = [];
+  const tooClose = (a: SceneCandidate, b: SceneCandidate) => Math.abs(Date.parse(a.datetime) - Date.parse(b.datetime)) < MIN_PASS_GAP_DAYS * DAY_MS;
   let checks = 0;
-  for (const scene of scenes) {
-    if (clear.length === 2 || checks >= MAX_RECENT_CHECKS) break;
-    const last = clear[clear.length - 1];
-    if (last && Math.abs(Date.parse(last.scene.datetime) - Date.parse(scene.datetime)) < MIN_PASS_GAP_DAYS * DAY_MS) continue;
-    checks++;
-    let cloud: number;
-    try { cloud = await fetchCloudFraction(scene.id, bbox, http); } catch { continue; }
-    if (cloud <= maxCloud) clear.push({ scene, cloud });
+  let i = 0;
+  // Walk back in rounds of RECENT_CHECK_BATCH concurrent cloud checks
+  while (clear.length < 2 && checks < MAX_RECENT_CHECKS && i < scenes.length) {
+    const batch: SceneCandidate[] = [];
+    while (batch.length < RECENT_CHECK_BATCH && i < scenes.length && checks + batch.length < MAX_RECENT_CHECKS) {
+      const scene = scenes[i++];
+      const last = clear[clear.length - 1];
+      if (last && tooClose(last.scene, scene)) continue;
+      batch.push(scene);
+    }
+    if (!batch.length) break;
+    checks += batch.length;
+    const clouds = await Promise.all(batch.map((scene) => fetchCloudFraction(scene.id, bbox, http).catch(() => null)));
+    batch.forEach((scene, k) => {
+      if (clear.length === 2) return;
+      const last = clear[clear.length - 1];
+      if (last && tooClose(last.scene, scene)) return; // same overpass seen from another tile
+      const cloud = clouds[k];
+      if (cloud != null && cloud <= maxCloud) clear.push({ scene, cloud });
+    });
   }
   if (clear.length < 2) return null;
 
@@ -413,4 +434,101 @@ export async function findRecentClearPair(
   const gapDays = Math.round((Date.parse(clear[0].scene.datetime) - Date.parse(clear[1].scene.datetime)) / DAY_MS);
   console.log(`[S2] Recent pair: ${previous.date} → ${latest.date} (${gapDays} days, ${checks} cloud checks)`);
   return { latest, previous, gapDays };
+}
+
+// ---------------------------------------------------------------------------
+// 13-month NDVI history — the tile's own seasonal rhythm. Lets the analysis
+// tell a deciduous forest dropping its leaves (Mar–May in much of India) from
+// trees actually being cut, and gives the UI a live vegetation trend chart.
+// One STAC search for the whole period + one small crop per month, in
+// parallel. Past months never change, so with the shared cache a rescan only
+// downloads the newest month.
+// ---------------------------------------------------------------------------
+
+export interface NdviPoint {
+  /** YYYY-MM */
+  month: string;
+  date: string;
+  sceneId: string;
+  /** Mean NDVI over clear pixels of the tile. */
+  ndvi: number;
+  /** Share of the tile clear in that scene. */
+  validShare: number;
+}
+
+const NDVI_SAMPLE_PX = 64;
+/** A monthly scene needs at least this share of the tile clear. */
+const NDVI_MIN_VALID = 0.5;
+
+/** Mean NDVI over SCL-clear pixels (pure, exported for tests). */
+export function meanNdvi(red: Float32Array, nir: Float32Array, valid: Uint8Array): { ndvi: number; validShare: number } {
+  let sum = 0, n = 0;
+  for (let i = 0; i < valid.length; i++) {
+    if (!valid[i]) continue;
+    const d = nir[i] + red[i];
+    if (d <= 0) continue;
+    sum += (nir[i] - red[i]) / d;
+    n++;
+  }
+  return { ndvi: n ? sum / n : NaN, validShare: valid.length ? n / valid.length : 0 };
+}
+
+export async function fetchNdviStat(sceneId: string, bbox: BBox, http: HttpClient = axios, size = NDVI_SAMPLE_PX) {
+  const [bands, scl] = await Promise.all([
+    fetchPng(cropUrl(sceneId, bbox, size, `assets=B04&assets=B08&assets=B11&rescale=${REFLECTANCE_RESCALE}&nodata=0`, 'png'), http),
+    fetchPng(cropUrl(sceneId, bbox, size, 'assets=SCL&nodata=0&resampling=nearest', 'png'), http),
+  ]);
+  const b = decodeReflectancePng(bands);
+  const mask = sclValidMask(scl);
+  if (mask.valid.length !== b.width * b.height) throw new Error(`NDVI crops for ${sceneId} have mismatched sizes`);
+  return meanNdvi(b.bands[0], b.bands[1], mask.valid);
+}
+
+/** Groups scenes by calendar month, keeping the `perMonth` lowest-cloud ones (pure, exported for tests). */
+export function pickMonthlyScenes(scenes: SceneCandidate[], perMonth = 2): Map<string, SceneCandidate[]> {
+  const byMonth = new Map<string, SceneCandidate[]>();
+  for (const s of [...scenes].sort((a, b) => a.tileCloudCover - b.tileCloudCover)) {
+    const m = s.datetime.slice(0, 7);
+    const list = byMonth.get(m) ?? [];
+    if (list.length < perMonth) list.push(s);
+    byMonth.set(m, list);
+  }
+  return new Map([...byMonth.entries()].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+export async function fetchNdviSeries(
+  coords: Coords,
+  opts: { sizeKm?: number; months?: number; now?: Date } = {},
+  http: HttpClient = axios
+): Promise<NdviPoint[]> {
+  const now = opts.now ?? new Date();
+  const months = opts.months ?? 13;
+  const bbox = bboxAround(coords, opts.sizeKm ?? DEFAULT_AOI_SIZE_KM);
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
+  const res = await http.post(STAC_SEARCH_URL, {
+    collections: [COLLECTION],
+    intersects: { type: 'Point', coordinates: [coords.lng, coords.lat] },
+    datetime: `${start.toISOString()}/${now.toISOString()}`,
+    query: { 'eo:cloud_cover': { lt: 60 } },
+    sortby: [{ field: 'eo:cloud_cover', direction: 'asc' }],
+    limit: 300,
+    fields: { include: ['id', 'properties.datetime', 'properties.eo:cloud_cover'], exclude: ['assets', 'links', 'geometry'] },
+  }, { timeout: 30000 });
+  const scenes: SceneCandidate[] = (res.data?.features ?? []).map((f: any) => ({
+    id: f.id, datetime: f.properties?.datetime, tileCloudCover: f.properties?.['eo:cloud_cover'] ?? 100,
+  }));
+
+  const monthly = pickMonthlyScenes(scenes);
+  const points = await Promise.all([...monthly.entries()].map(async ([month, candidates]) => {
+    for (const scene of candidates) {
+      try {
+        const stat = await fetchNdviStat(scene.id, bbox, http);
+        if (stat.validShare >= NDVI_MIN_VALID && Number.isFinite(stat.ndvi)) {
+          return { month, date: isoDate(scene.datetime), sceneId: scene.id, ndvi: stat.ndvi, validShare: stat.validShare };
+        }
+      } catch { /* try the next candidate */ }
+    }
+    return null;
+  }));
+  return points.filter((p): p is NdviPoint => !!p);
 }

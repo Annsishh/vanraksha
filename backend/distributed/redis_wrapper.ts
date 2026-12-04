@@ -5,15 +5,21 @@ import type { Region, RegionTile, RegionTileImages } from '../regions';
 import { bboxesOverlap, type Boundary } from '../legal/boundaries';
 import type { BBox } from '../data_fetcher/sentinel_fetcher';
 import {
-  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT,
+  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, scanEvent,
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
+  type LiveEvent, type ScanMetric, type Verification,
 } from '../store';
+
+/** Pub/sub channel that fans live events out to every API server (each relays them to its browsers). */
+export const LIVE_CHANNEL = 'canopywatch:live';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 
 /** Redis implementation of the Store contract — key layout documented in store.ts. */
 export class RedisWatcherState implements Store {
   private client: Redis;
+  private subscriber: Redis | null = null;
+  private listeners = new Set<(e: LiveEvent) => void>();
 
   constructor(client?: Redis) {
     this.client = client ?? new Redis(REDIS_URL, {
@@ -22,6 +28,59 @@ export class RedisWatcherState implements Store {
     });
     this.client.on('connect', () => console.log('[Redis] Connected'));
     this.client.on('error', (err) => console.error('[Redis] Error:', err.message));
+  }
+
+  /** The underlying connection (shared cache, pub/sub). */
+  get redis() { return this.client; }
+
+  // ── Live events (Redis pub/sub → SSE) ─────────────────────────────────────
+  async publishLive(event: LiveEvent): Promise<void> {
+    try { await this.client.publish(LIVE_CHANNEL, JSON.stringify(event)); } catch { /* live updates are best-effort */ }
+  }
+
+  subscribeLive(cb: (e: LiveEvent) => void): () => void {
+    this.listeners.add(cb);
+    if (!this.subscriber) {
+      // A connection in subscriber mode can't run other commands — use a dedicated one
+      this.subscriber = this.client.duplicate();
+      this.subscriber.subscribe(LIVE_CHANNEL).catch((err) => console.error('[Redis] subscribe failed:', err.message));
+      this.subscriber.on('message', (_ch, msg) => {
+        let e: LiveEvent;
+        try { e = JSON.parse(msg); } catch { return; }
+        for (const l of this.listeners) { try { l(e); } catch { /* ignore */ } }
+      });
+    }
+    return () => { this.listeners.delete(cb); };
+  }
+
+  private now = () => new Date().toISOString();
+
+  // ── Metrics ───────────────────────────────────────────────────────────────
+  async recordScanMetric(m: ScanMetric): Promise<void> {
+    await this.client.multi().lpush('metrics:scans', JSON.stringify(m)).ltrim('metrics:scans', 0, METRICS_LIMIT - 1).exec();
+  }
+
+  async listScanMetrics(limit = METRICS_LIMIT): Promise<ScanMetric[]> {
+    return (await this.client.lrange('metrics:scans', 0, limit - 1)).map((r) => JSON.parse(r));
+  }
+
+  async incrCounter(name: string, by = 1): Promise<void> {
+    await this.client.hincrby('metrics:counters', name, by);
+  }
+
+  async getCounters(): Promise<Record<string, number>> {
+    const raw = await this.client.hgetall('metrics:counters');
+    return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Number(v)]));
+  }
+
+  // ── Field verification ────────────────────────────────────────────────────
+  async saveVerification(v: Verification): Promise<void> {
+    await this.client.hset('verifications', v.targetId, JSON.stringify(v));
+    await this.publishLive({ type: 'verification', targetId: v.targetId, verdict: v.verdict, at: v.at });
+  }
+
+  async listVerifications(): Promise<Verification[]> {
+    return Object.values(await this.client.hgetall('verifications')).map((r) => JSON.parse(r));
   }
 
   async ping() {
@@ -35,7 +94,8 @@ export class RedisWatcherState implements Store {
 
   async setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void> {
     await this.client.set(`area:${aoi_id}`, JSON.stringify(data));
-    console.log(`[Redis] ${aoi_id} → ${data.status}`);
+    if (!data.progress) console.log(`[Redis] ${aoi_id} → ${data.status}`);
+    await this.publishLive(scanEvent(data, this.now()));
   }
 
   // ── Watchlist (the "Active Watchlist" registry) ───────────────────────────
@@ -45,6 +105,7 @@ export class RedisWatcherState implements Store {
       .sadd('watches', entry.aoi_id)
       .geoadd('aois', entry.coords.lng, entry.coords.lat, entry.aoi_id)
       .exec();
+    await this.publishLive({ type: 'watch', aoi_id: entry.aoi_id, at: this.now() });
   }
 
   async getWatch(aoi_id: string): Promise<WatchEntry | null> {
@@ -107,6 +168,7 @@ export class RedisWatcherState implements Store {
       .lpush('alerts', JSON.stringify(alert))
       .ltrim('alerts', 0, ALERTS_LIMIT - 1)
       .exec();
+    await this.publishLive({ type: 'alert', alert, at: this.now() });
   }
 
   async listAlerts(limit = ALERTS_LIMIT): Promise<AlertEvent[]> {
@@ -122,6 +184,7 @@ export class RedisWatcherState implements Store {
       .geoadd('reports:geo', report.coords.lng, report.coords.lat, report.id);
     if (photo && report.photoMime) m.set(`report:${report.id}:photo`, photo).set(`report:${report.id}:mime`, report.photoMime);
     await m.exec();
+    await this.publishLive({ type: 'report', id: report.id, at: this.now() });
   }
 
   async listReports(limit = REPORTS_LIMIT): Promise<CitizenReport[]> {
@@ -169,6 +232,7 @@ export class RedisWatcherState implements Store {
     const m = this.client.multi().hset(`region:${tile.regionId}:tiles`, String(tile.index), JSON.stringify(tile));
     if (images) m.hset(`region:${tile.regionId}:images`, String(tile.index), JSON.stringify(images));
     await m.exec();
+    await this.publishLive({ type: 'region', regionId: tile.regionId, index: tile.index, status: tile.status, at: this.now() });
   }
 
   async getRegionTiles(id: string): Promise<RegionTile[]> {
@@ -206,5 +270,8 @@ export class RedisWatcherState implements Store {
     return (await this.listBoundaries()).filter((b) => bboxesOverlap(b.bbox, bbox));
   }
 
-  async quit() { await this.client.quit(); }
+  async quit() {
+    await this.subscriber?.quit().catch(() => {});
+    await this.client.quit();
+  }
 }

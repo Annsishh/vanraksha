@@ -12,11 +12,43 @@ import type { Coords } from './data_fetcher/sentinel_fetcher';
 export const RESCAN_INTERVAL_HOURS = Number(process.env.RESCAN_INTERVAL_HOURS) || 24;
 export const FIRE_CHECK_MINUTES = Number(process.env.FIRE_CHECK_MINUTES) || 60;
 
-/** Watches due for a rescan at `now` (never scanned, or older than the interval). */
-export function dueForRescan(watches: WatchEntry[], now: Date, intervalHours = RESCAN_INTERVAL_HOURS): WatchEntry[] {
-  const cutoff = now.getTime() - intervalHours * 3600 * 1000;
-  return watches.filter((w) => w.lastStatus !== 'processing' && (!w.lastScanAt || Date.parse(w.lastScanAt) <= cutoff));
+/** A queued/processing scan older than this is assumed lost (worker crash, dropped message) and requeued. */
+export const STALE_JOB_MINUTES = 45;
+/** First retry after a failed scan; doubles with each consecutive failure, capped at the rescan interval. */
+export const RETRY_BASE_MINUTES = 30;
+
+/** Delay before retrying a watch that failed `failures` times in a row. */
+export function retryDelayMs(failures: number, intervalHours = RESCAN_INTERVAL_HOURS): number {
+  const base = RETRY_BASE_MINUTES * 60e3 * 2 ** Math.max(0, failures - 1);
+  return Math.min(base, intervalHours * 3600e3);
 }
+
+/**
+ * Watches due for a rescan at `now`.
+ *  • queued/processing → skipped until the job is stale (otherwise a slow Kafka
+ *    backlog made the 15-min tick queue the same area again and again)
+ *  • failed → retried with exponential backoff (a cloudy area used to be
+ *    requeued every 15 min forever because a failed scan never updated the watch)
+ *  • otherwise → due when never scanned or older than the interval
+ */
+export function dueForRescan(watches: WatchEntry[], now: Date, intervalHours = RESCAN_INTERVAL_HOURS): WatchEntry[] {
+  const t = now.getTime();
+  const cutoff = t - intervalHours * 3600 * 1000;
+  return watches.filter((w) => {
+    if (w.lastStatus === 'queued' || w.lastStatus === 'processing') {
+      if (!w.lastQueuedAt) return false;
+      return t - Date.parse(w.lastQueuedAt) >= STALE_JOB_MINUTES * 60e3;
+    }
+    if (w.lastStatus === 'failed' && (w.failures ?? 0) > 0) {
+      const last = Date.parse(w.lastAttemptAt ?? w.lastQueuedAt ?? '') || 0;
+      return t - last >= retryDelayMs(w.failures!, intervalHours);
+    }
+    return !w.lastScanAt || Date.parse(w.lastScanAt) <= cutoff;
+  });
+}
+
+/** Watch entry marked as queued (call before sending the job). */
+export const markQueued = (w: WatchEntry, now: Date): WatchEntry => ({ ...w, lastStatus: 'queued', lastQueuedAt: now.toISOString() });
 
 export const jobFor = (w: WatchEntry, jobId = newJobId(w.aoi_id)): MonitoringJob =>
   ({ aoi_id: w.aoi_id, coords: w.coords, userId: w.userId, name: w.name, jobId });
@@ -27,10 +59,12 @@ export async function rescanSweep(deps: {
   now?: Date;
   intervalHours?: number;
 }): Promise<string[]> {
-  const due = dueForRescan(await deps.store.listWatches(), deps.now ?? new Date(), deps.intervalHours);
+  const now = deps.now ?? new Date();
+  const due = dueForRescan(await deps.store.listWatches(), now, deps.intervalHours);
   const queued: string[] = [];
   for (const w of due) {
     try {
+      await deps.store.saveWatch(markQueued(w, now));
       await deps.enqueue(jobFor(w));
       queued.push(w.aoi_id);
     } catch (err) {

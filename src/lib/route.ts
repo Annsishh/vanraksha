@@ -1,5 +1,5 @@
-export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'boundaries' | 'report';
-export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'boundaries', 'report'];
+export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'accuracy' | 'system' | 'boundaries' | 'report';
+export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'accuracy', 'system', 'boundaries', 'report'];
 
 export type Route = { page: 'landing' } | { page: 'app'; tab: Tab; aoi?: string; region?: string };
 

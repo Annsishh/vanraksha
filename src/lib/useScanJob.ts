@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type AreaRecord } from './api';
 import { interpretPoll, POLL_INTERVAL_MS } from '../polling';
+import { useLiveEvent } from './live';
+import type { ScanProgress } from '../../backend/pipeline';
 
 export type JobState =
   | { phase: 'idle' }
-  | { phase: 'running'; aoiId: string; status: string; startedAt: number }
+  | { phase: 'running'; aoiId: string; status: string; startedAt: number; progress?: ScanProgress }
   | { phase: 'done'; aoiId: string; record: AreaRecord }
   | { phase: 'failed'; aoiId: string | null; error: string };
 
@@ -14,7 +16,7 @@ export type JobState =
  */
 export function useScanJob(onDone?: (r: AreaRecord) => void) {
   const [state, setState] = useState<JobState>({ phase: 'idle' });
-  const pollRef = useRef<{ stop: () => void } | null>(null);
+  const pollRef = useRef<{ stop: () => void; tick: () => void; aoiId: string } | null>(null);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
@@ -32,7 +34,9 @@ export function useScanJob(onDone?: (r: AreaRecord) => void) {
       if (stopped) return;
       const decision = interpretPoll(response, startedAt, Date.now());
       if (decision.kind === 'continue') {
-        if (decision.status !== 'unknown') setState({ phase: 'running', aoiId, status: decision.status, startedAt });
+        if (decision.status !== 'unknown') {
+          setState((prev) => ({ phase: 'running', aoiId, status: decision.status, startedAt, progress: prev.phase === 'running' ? prev.progress : undefined }));
+        }
         return;
       }
       stopped = true;
@@ -45,9 +49,18 @@ export function useScanJob(onDone?: (r: AreaRecord) => void) {
       }
     };
     const timer = setInterval(tick, POLL_INTERVAL_MS);
-    pollRef.current = { stop: () => { stopped = true; clearInterval(timer); } };
+    pollRef.current = { stop: () => { stopped = true; clearInterval(timer); }, tick, aoiId };
     tick();
   }, []);
+
+  // Live: stage-by-stage progress, and an immediate fetch the moment the scan ends
+  useLiveEvent(['scan'], (e) => {
+    if (e.type !== 'scan' || pollRef.current?.aoiId !== e.aoi_id) return;
+    if (e.status === 'done' || e.status === 'failed') { pollRef.current.tick(); return; }
+    if (e.progress) {
+      setState((prev) => (prev.phase === 'running' && prev.aoiId === e.aoi_id ? { ...prev, status: 'processing', progress: e.progress } : prev));
+    }
+  });
 
   const start = useCallback(async (coords: { lat: number; lng: number }, name?: string) => {
     try {

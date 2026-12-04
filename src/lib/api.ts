@@ -3,12 +3,38 @@ import type { AlertEvent, CitizenReport, ScanSummary, WatchEntry } from '../../b
 import type { DashboardSummary } from '../../backend/app';
 import type { Region, RegionTile, RegionTileImages, RegionProgress, RegionBounds } from '../../backend/regions';
 import type { Boundary, BoundaryKind } from '../../backend/legal/boundaries';
+import type { AccuracySummary } from '../../backend/analysis/accuracy';
+import type { DashboardSeries, MetricsSummary } from '../../backend/analysis/insights';
+import type { HotspotFeed, Hotspot } from '../../backend/sources/hotspots';
+import type { TopicLag } from '../../backend/distributed/kafka_wrapper';
+import type { Verification } from '../../backend/store';
+import { authHeader } from './auth';
+
+export type { AccuracySummary, DashboardSeries, MetricsSummary, HotspotFeed, Hotspot, TopicLag, Verification };
+
+export interface LiveStats {
+  watched: number; monitoredSqKm: number; states: number; scans24h: number; medianScanSec: number | null;
+  alerts7d: number; lostHa: number; co2Tonnes: number; atRisk: number; precision: number | null; verified: number;
+  featured: null | {
+    aoi_id: string; name: string; state: string | null; coords: { lat: number; lng: number }; priority: string;
+    lostHa: number; drivers: string[]; confidence: number | null; confirmation: string | null; scannedAt?: string;
+  };
+}
+
+export interface SystemInfo {
+  at: string; redis: boolean; sseClients: number; counters: Record<string, number>;
+  metrics: MetricsSummary;
+  process: { uptimeSec: number; rssMb: number };
+  kafka?: { lag: TopicLag[] | { error: string }; consumers: Record<string, boolean>; producer: boolean; regionPartitions: number };
+  cache?: Record<string, { hits: number; misses: number }>;
+}
 
 export type { AreaRecord, AlertEvent, CitizenReport, ScanSummary, WatchEntry, DashboardSummary };
 export type { Region, RegionTile, RegionTileImages, RegionProgress, RegionBounds, Boundary, BoundaryKind };
 
 export interface Health {
   redis: boolean;
+  auth?: 'pin' | 'open';
   kafka?: { producer: boolean; scanWorker: boolean; notifier: boolean; regionWorker?: boolean };
   features?: Record<string, boolean>;
 }
@@ -21,7 +47,7 @@ export interface AlertLanguages {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  const res = await fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...authHeader() } });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) throw new Error(data?.error ?? `${res.status} ${res.statusText}`);
@@ -68,4 +94,16 @@ export const api = {
   uploadBoundary: (body: { kind: BoundaryKind; name?: string; note?: string; text?: string; geojson?: unknown }) =>
     request<Boundary[]>('/api/boundaries', json(body)),
   deleteBoundary: (id: string) => request<{ removed: boolean }>(`/api/boundaries/${id}`, { method: 'DELETE' }),
+
+  stats: () => request<LiveStats>('/api/stats'),
+  hotspots: () => request<HotspotFeed>('/api/hotspots'),
+  series: (days = 60) => request<DashboardSeries>(`/api/dashboard/series?days=${days}`),
+  system: () => request<SystemInfo>('/api/system'),
+  accuracy: () => request<AccuracySummary>('/api/accuracy'),
+  verifyAlert: (id: string, verdict: Verification['verdict'], note?: string, by?: string) =>
+    request<Verification>(`/api/alerts/${id}/verify`, json({ verdict, note, by })),
+  verifyReport: (id: string, verdict: Verification['verdict'], note?: string, by?: string) =>
+    request<Verification>(`/api/reports/${id}/verify`, json({ verdict, note, by })),
+  login: (pin: string) => request<{ role: string; token: string; expiresAt: string; open?: boolean }>('/api/auth/login', json({ pin })),
+  me: () => request<{ role: 'officer' | 'citizen'; open: boolean }>('/api/auth/me'),
 };

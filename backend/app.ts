@@ -3,6 +3,7 @@ import cors from 'cors';
 import multer from 'multer';
 import exifr from 'exifr';
 import { newJobId, type MonitoringJob } from './pipeline';
+import { markQueued } from './scheduler';
 import type { Coords } from './data_fetcher/sentinel_fetcher';
 import type { CitizenReport, ReportCategory, Store, WatchEntry } from './store';
 import { estimateCarbon } from './analysis/carbon';
@@ -10,6 +11,12 @@ import { planRegion, regionProgress, validateBounds, tileAoiId, REGION_TILE_KM, 
 import { parseLang, previewAll, LANGUAGES, LANGUAGE_NAMES, type Lang } from './alerts/i18n';
 import type { DeliveryResult } from './alerts/channels';
 import { parseBoundaryFile, parseGeoJson, ringsBBox, USER_KINDS, type Boundary, type BoundaryKind } from './legal/boundaries';
+import { authConfig, issueToken, pinMatches, requireOfficer, roleOf, LoginLimiter, type AuthConfig } from './auth';
+import { computeAccuracy } from './analysis/accuracy';
+import { dashboardSeries, summarizeMetrics } from './analysis/insights';
+import type { HotspotFeed } from './sources/hotspots';
+import type { LiveEvent, ScanSummary, Verification } from './store';
+import { DEFAULT_AOI_SIZE_KM } from './data_fetcher/sentinel_fetcher';
 
 export interface AppDeps {
   store: Store;
@@ -26,7 +33,16 @@ export interface AppDeps {
     sendTest: (lang?: Lang) => Promise<DeliveryResult[]>;
   };
   now?: () => Date;
+  /** Officer PIN + token secret; defaults to OFFICER_PIN / AUTH_SECRET from the environment. */
+  auth?: AuthConfig;
+  /** Kafka lag, cache stats, worker state — for the System page. */
+  system?: () => Promise<Record<string, unknown>>;
+  /** Live forest-fire hotspots (NASA FIRMS + land cover). */
+  hotspots?: () => Promise<HotspotFeed>;
 }
+
+/** Heartbeat on open Server-Sent Event streams (keeps proxies from closing them). */
+export const SSE_HEARTBEAT_MS = 20000;
 
 /** Minimum gap between two test alerts. */
 export const TEST_ALERT_COOLDOWN_MS = 30_000;
@@ -57,6 +73,9 @@ export function parseCoords(raw: unknown): Coords | null {
   return { lat, lng };
 }
 
+const VERDICTS: Verification['verdict'][] = ['confirmed', 'false_alarm', 'unsure'];
+const PRIORITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, pending: 0 };
+
 const defaultId = () => `aoi_${Math.random().toString(36).slice(2, 11)}`;
 const cleanText = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -64,6 +83,10 @@ const cleanText = (v: unknown, max: number) => (typeof v === 'string' ? v.trim()
 export function createApp(deps: AppDeps) {
   const app = express();
   const now = () => deps.now?.() ?? new Date();
+  const auth = deps.auth ?? authConfig();
+  const officer = requireOfficer(auth);
+  const limiter = new LoginLimiter();
+  let sseClients = 0;
   app.use(cors());
   app.use(express.json({ limit: '6mb' })); // boundary uploads can be a few MB of GeoJSON
 
@@ -74,6 +97,7 @@ export function createApp(deps: AppDeps) {
   });
 
   const queue = async (watch: WatchEntry) => {
+    await deps.store.saveWatch(markQueued(watch, now()));
     await deps.store.setAreaHistory(watch.aoi_id, {
       aoi_id: watch.aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name,
       status: 'queued', updatedAt: now().toISOString(),
@@ -96,7 +120,6 @@ export function createApp(deps: AppDeps) {
     const watch: WatchEntry = { aoi_id, userId, name, coords, createdAt: now().toISOString() };
 
     try {
-      await deps.store.saveWatch(watch);
       await queue(watch);
       console.log(`[API] Queued ${aoi_id} for user ${userId}`);
       res.json({ status: 'queued', aoi_id });
@@ -129,7 +152,7 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  app.delete('/api/watches/:aoi_id', async (req, res) => {
+  app.delete('/api/watches/:aoi_id', officer, async (req, res) => {
     try {
       const removed = await deps.store.removeWatch(req.params.aoi_id);
       res.status(removed ? 200 : 404).json(removed ? { removed: true } : { error: 'Not found' });
@@ -163,7 +186,9 @@ export function createApp(deps: AppDeps) {
   // ── Alerts & dashboard ─────────────────────────────────────────────────────
   app.get('/api/alerts', async (_req, res) => {
     try {
-      res.json(await deps.store.listAlerts(100));
+      const [alerts, verifications] = await Promise.all([deps.store.listAlerts(100), deps.store.listVerifications()]);
+      const byId = new Map(verifications.map((v) => [v.targetId, v]));
+      res.json(alerts.map((a) => (byId.has(a.id) ? { ...a, verification: byId.get(a.id) } : a)));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }
@@ -185,7 +210,7 @@ export function createApp(deps: AppDeps) {
   // Sends a sample alert (labelled TEST) to every enabled channel. Rate-limited:
   // each call can send SMS and ring phones, which costs money.
   let lastTestAt = 0;
-  app.post('/api/alerts/test', async (req, res) => {
+  app.post('/api/alerts/test', officer, async (req, res) => {
     if (!deps.alerts) {
       res.status(501).json({ error: 'Alert channels are not wired into this server' });
       return;
@@ -228,8 +253,147 @@ export function createApp(deps: AppDeps) {
   app.get('/api/health', async (_req, res) => {
     const redis = await deps.store.ping().catch(() => false);
     const extra = deps.health ? await deps.health().catch((e) => ({ healthError: String(e) })) : {};
-    res.status(redis ? 200 : 503).json({ redis, ...extra });
+    res.status(redis ? 200 : 503).json({ redis, auth: auth.pin ? 'pin' : 'open', ...extra });
   });
+
+  // ── Live updates: Server-Sent Events fed by Redis pub/sub ─────────────────
+  app.get('/api/stream', (req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`retry: 3000\n\n`);
+    res.write(`event: hello\ndata: ${JSON.stringify({ at: now().toISOString() })}\n\n`);
+    sseClients++;
+    const send = (e: LiveEvent) => { res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`); };
+    const unsubscribe = deps.store.subscribeLive(send);
+    const beat = setInterval(() => res.write(`: ping\n\n`), SSE_HEARTBEAT_MS);
+    req.on('close', () => { clearInterval(beat); unsubscribe(); sseClients--; });
+  });
+
+  // ── Officer sign-in ────────────────────────────────────────────────────────
+  app.post('/api/auth/login', (req, res) => {
+    if (!auth.pin) { res.json({ role: 'officer', open: true, ...issueToken(auth, now().getTime()) }); return; }
+    const key = req.ip ?? 'unknown';
+    if (limiter.blocked(key)) { res.status(429).json({ error: 'Too many attempts — wait a minute' }); return; }
+    if (!pinMatches(auth, req.body?.pin)) { limiter.fail(key); res.status(401).json({ error: 'Wrong PIN' }); return; }
+    limiter.reset(key);
+    res.json({ role: 'officer', ...issueToken(auth, now().getTime()) });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    res.json({ role: roleOf(auth, req), open: !auth.pin });
+  });
+
+  // ── Live numbers for the landing page ─────────────────────────────────────
+  app.get('/api/stats', async (_req, res) => {
+    try {
+      const [watches, alerts, metrics, verifications, reports] = await Promise.all([
+        deps.store.listWatches(), deps.store.listAlerts(), deps.store.listScanMetrics(200),
+        deps.store.listVerifications(), deps.store.listReports(),
+      ]);
+      const t = now().getTime();
+      const dash = buildDashboard(watches, alerts.length, reports.length);
+      const m = summarizeMetrics(metrics, now());
+      const acc = computeAccuracy(alerts, verifications, reports);
+      const ranked = [...watches].filter((w) => w.lastScanAt)
+        .sort((a, b) => PRIORITY_RANK[b.lastPriority ?? 'low'] - PRIORITY_RANK[a.lastPriority ?? 'low'] || (b.lastLostSqKm ?? 0) - (a.lastLostSqKm ?? 0));
+      const f = ranked[0];
+      res.json({
+        watched: watches.length,
+        monitoredSqKm: Math.round(watches.length * DEFAULT_AOI_SIZE_KM * DEFAULT_AOI_SIZE_KM * 100) / 100,
+        states: dash.byState.filter((s) => s.state !== 'Unknown').length,
+        scans24h: m.scans24h,
+        medianScanSec: m.p50Ms != null ? Math.round(m.p50Ms / 100) / 10 : null,
+        alerts7d: alerts.filter((a) => !a.test && t - Date.parse(a.createdAt) <= 7 * 86400e3).length,
+        lostHa: Math.round(dash.totals.lostHa * 10) / 10,
+        co2Tonnes: Math.round(dash.totals.co2Tonnes),
+        atRisk: (dash.byPriority.high ?? 0) + (dash.byPriority.critical ?? 0),
+        precision: acc.precision,
+        verified: acc.alerts.verified,
+        featured: f ? {
+          aoi_id: f.aoi_id, name: f.name, state: f.state ?? null, coords: f.coords, priority: f.lastPriority ?? 'pending',
+          lostHa: (f.lastLostSqKm ?? 0) * 100, drivers: f.lastDrivers ?? [], confidence: f.lastConfidence ?? null,
+          confirmation: f.lastConfirmation ?? null, scannedAt: f.lastScanAt,
+        } : null,
+      });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/hotspots', async (_req, res) => {
+    if (!deps.hotspots) { res.status(501).json({ error: 'Hotspot feed not configured' }); return; }
+    try { res.json(await deps.hotspots()); } catch (err) { res.status(503).json({ error: (err as Error).message }); }
+  });
+
+  // ── Chart data ─────────────────────────────────────────────────────────────
+  app.get('/api/dashboard/series', async (req, res) => {
+    try {
+      const days = Math.min(Math.max(Number(req.query.days) || 60, 7), 180);
+      const [watches, alerts] = await Promise.all([deps.store.listWatches(), deps.store.listAlerts()]);
+      const summaries = new Map<string, ScanSummary[]>(
+        await Promise.all(watches.map(async (w) => [w.aoi_id, await deps.store.getScanSummaries(w.aoi_id)] as [string, ScanSummary[]])),
+      );
+      res.json(dashboardSeries(summaries, alerts, now(), days));
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/system', async (_req, res) => {
+    try {
+      const [metrics, counters, redis] = await Promise.all([
+        deps.store.listScanMetrics(), deps.store.getCounters(), deps.store.ping().catch(() => false),
+      ]);
+      const extra = deps.system ? await deps.system().catch((e) => ({ systemError: (e as Error).message })) : {};
+      res.json({
+        at: now().toISOString(), redis, sseClients, counters,
+        metrics: summarizeMetrics(metrics, now()),
+        process: { uptimeSec: Math.round(process.uptime()), rssMb: Math.round(process.memoryUsage().rss / 1048576) },
+        ...extra,
+      });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  // ── Field verification → measured accuracy ────────────────────────────────
+  app.get('/api/accuracy', async (_req, res) => {
+    try {
+      const [alerts, verifications, reports] = await Promise.all([
+        deps.store.listAlerts(), deps.store.listVerifications(), deps.store.listReports(),
+      ]);
+      res.json(computeAccuracy(alerts, verifications, reports));
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  const verify = (kind: Verification['kind']) => async (req: express.Request, res: express.Response) => {
+    const verdict = req.body?.verdict;
+    if (!VERDICTS.includes(verdict)) { res.status(400).json({ error: `verdict must be one of ${VERDICTS.join(', ')}` }); return; }
+    try {
+      const exists = kind === 'alert'
+        ? (await deps.store.listAlerts()).some((a) => a.id === req.params.id)
+        : (await deps.store.listReports()).some((r) => r.id === req.params.id);
+      if (!exists) { res.status(404).json({ error: 'Not found' }); return; }
+      const v: Verification = {
+        targetId: req.params.id, kind, verdict,
+        ...(cleanText(req.body?.note, 500) ? { note: cleanText(req.body?.note, 500) } : {}),
+        ...(cleanText(req.body?.by, 60) ? { by: cleanText(req.body?.by, 60) } : {}),
+        at: now().toISOString(),
+      };
+      await deps.store.saveVerification(v);
+      res.json(v);
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  };
+  app.post('/api/alerts/:id/verify', officer, verify('alert'));
+  app.post('/api/reports/:id/verify', officer, verify('report'));
 
   // ── Region scans (draw a rectangle → tiles fanned out over Kafka) ─────────
   app.post('/api/regions', async (req, res) => {
@@ -298,7 +462,7 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  app.delete('/api/regions/:id', async (req, res) => {
+  app.delete('/api/regions/:id', officer, async (req, res) => {
     try {
       const removed = await deps.store.deleteRegion(req.params.id);
       res.status(removed ? 200 : 404).json(removed ? { removed: true } : { error: 'Not found' });
@@ -308,7 +472,7 @@ export function createApp(deps: AppDeps) {
   });
 
   // ── Legal boundaries (leases, approved diversions, no-go zones) ───────────
-  app.post('/api/boundaries', async (req, res) => {
+  app.post('/api/boundaries', officer, async (req, res) => {
     const kind = cleanText(req.body?.kind, 30) as BoundaryKind;
     if (!USER_KINDS.includes(kind)) {
       res.status(400).json({ error: `kind must be one of ${USER_KINDS.join(', ')}` });
@@ -350,7 +514,7 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  app.delete('/api/boundaries/:id', async (req, res) => {
+  app.delete('/api/boundaries/:id', officer, async (req, res) => {
     try {
       const removed = await deps.store.deleteBoundary(req.params.id);
       res.status(removed ? 200 : 404).json(removed ? { removed: true } : { error: 'Not found' });
@@ -417,7 +581,9 @@ export function createApp(deps: AppDeps) {
 
   app.get('/api/reports', async (_req, res) => {
     try {
-      res.json(await deps.store.listReports());
+      const [reports, verifications] = await Promise.all([deps.store.listReports(), deps.store.listVerifications()]);
+      const byId = new Map(verifications.map((v) => [v.targetId, v]));
+      res.json(reports.map((r) => (byId.has(r.id) ? { ...r, verification: byId.get(r.id) } : r)));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }
@@ -458,7 +624,7 @@ export function buildDashboard(watches: WatchEntry[], alertCount: number, report
     byPriority[p] = (byPriority[p] ?? 0) + 1;
     for (const d of w.lastDrivers ?? []) byDriver[d] = (byDriver[d] ?? 0) + 1;
     const ha = (w.lastLostSqKm ?? 0) * 100;
-    const t = estimateCarbon(w.lastLostSqKm ?? 0).co2Tonnes;
+    const t = w.lastCo2Tonnes ?? estimateCarbon(w.lastLostSqKm ?? 0).co2Tonnes;
     lostHa += ha;
     co2 += t;
     if (w.protected && (p === 'critical')) protectedHits++;
