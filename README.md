@@ -71,6 +71,17 @@ The app also has:
 - a **PDF report** for each area;
 - **citizen reports**: geotagged photo upload, with GPS read from the photo, linked to nearby watched areas.
 
+### Ranger phone app (`/mobile-app/`)
+
+Rangers install a phone app (a PWA, so no app store). An officer can send a spot from *Dashboard → Field phones*, and every connected phone buzzes in about a second. Detected alerts arrive the same way.
+
+- **Live:** the website button publishes a `field_check` alert to Kafka. The notifier deduplicates it in Redis and sends Telegram/SMS if configured. Redis pub/sub then pushes it to every phone over `/api/stream`.
+- **On the phone:** a banner, alarm sound, vibration and a system notification. Each alert shows GPS distance and a compass arrow to the spot, Google Maps / offline map-app links, and the before/after satellite images.
+- **Offline:** the app opens with no signal from its service-worker cache. Alerts and images are kept in IndexedDB. Field checks (verdict, note, GPS position) wait in an outbox and are sent on their own when signal returns. The server stores how far from the spot each check was made.
+- **On a phone:** same Wi-Fi → scan the QR code on the dashboard. For GPS, notifications and install, use HTTPS: `cloudflared tunnel --url http://localhost:3000` and set `PUBLIC_URL` to the tunnel address.
+
+Plan, phases and how it was verified: [`mobile-app/IMPLEMENTATION_PLAN.md`](mobile-app/IMPLEMENTATION_PLAN.md).
+
 ### Demo locations (in the app)
 
 | Place | What it shows |
@@ -136,7 +147,8 @@ ISRO's raw imagery (Resourcesat LISS-IV, Cartosat) needs an authenticated Bhuvan
 docker compose up -d          # Redis + Kafka (Docker Desktop must be running)
 npm install
 cp .env.example .env          # set ROBOFLOW_API_KEY (required)
-npm run dev                   # → http://localhost:3000
+npm run dev                   # → http://localhost:3000  (ranger phone app: /mobile-app/)
+npm run start:prod            # production build + server (stable for phone demos)
 npm test                      # unit + API tests
 npm run lint                  # type check
 npm run smoke                 # live end-to-end check against the real satellite APIs
@@ -174,6 +186,8 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `POST /api/regions` `{name, bounds:{south,west,north,east}}` · `GET /api/regions[/:id]` · `GET /api/regions/:id/tiles/:i/images` · `DELETE /api/regions/:id` | Region scans |
 | `POST /api/boundaries` `{kind, name?, note?, text (GeoJSON/KML) \| geojson}` · `GET /api/boundaries` · `DELETE /api/boundaries/:id` | Leases, approved diversions, reserved forest, no-go zones |
 | `POST /api/reports` (multipart, photo ≤ 8 MB) · `GET /api/reports` · `GET /api/reports/:id/photo` | Citizen reports |
+| `POST /api/alerts/dispatch` `{aoi_id \| coords, severity?, note?, by?}` (officer) | Send a spot to the rangers' phones (via Kafka → notifier) |
+| `GET /api/alerts/:id/images` · `GET /api/field/status` · `GET /api/stream?client=field` | Phone app: satellite crops for offline use; connected phones + URLs/QR; live stream |
 | `GET /api/stream` | Server-Sent Events: scan progress, alerts, watches, reports, verifications |
 | `POST /api/auth/login` `{pin}` · `GET /api/auth/me` | Officer sign-in (token in `Authorization: Bearer`) |
 | `POST /api/alerts/:id/verify` · `POST /api/reports/:id/verify` `{verdict, note?}` | Field verification (officer) |

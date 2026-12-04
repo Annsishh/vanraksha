@@ -31,6 +31,7 @@ import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels } from './backend/alerts/channels';
 import { rescanSweep, fireSweep, startScheduler } from './backend/scheduler';
 import { authConfig } from './backend/auth';
+import { mountFieldAppStatic, mountFieldAppFallback, devAllowedHosts } from './backend/field_app';
 import type { AlertEvent } from './backend/store';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -177,6 +178,7 @@ async function startServer() {
     store,
     producer,
     regionTopic: REGION_TOPIC,
+    eventsTopic: EVENTS_TOPIC,
     auth,
     hotspots,
     alerts: {
@@ -205,18 +207,25 @@ async function startServer() {
     }),
   });
 
-  // Vite dev middleware or static production build
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+  // Ranger phone app: service worker, manifest and icons at fixed URLs (dev and prod)
+  mountFieldAppStatic(app);
+
+  // Vite dev middleware or static production build (`tsx server.ts --prod` works on Windows too)
+  const production = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+  if (!production) {
+    // allowedHosts: let phones reach the dev server through an HTTPS tunnel (cloudflared / ngrok)
+    const vite = await createViteServer({ server: { middlewareMode: true, allowedHosts: devAllowedHosts() }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
+    mountFieldAppFallback(app, distPath);
     app.get('*', (_req, res) => res.sendFile(path.join(distPath, 'index.html')));
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`CanopyWatch running on http://localhost:${PORT}`);
+    console.log(`Ranger phone app:   http://<this-PC's-Wi-Fi-IP>:${PORT}/mobile-app/  (Dashboard → Field phones shows the exact link + QR)`);
   });
 }
 

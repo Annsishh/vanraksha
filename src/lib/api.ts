@@ -40,6 +40,17 @@ export interface Health {
 }
 
 export interface Delivery { channel: string; ok: boolean; detail?: string; }
+
+/** Ranger phones listening right now, and the URLs a phone should open. */
+export interface FieldStatus { fieldClients: number; urls: string[]; severities: string[] }
+export interface DispatchRequest {
+  aoi_id?: string;
+  coords?: string;
+  name?: string;
+  severity?: string;
+  note?: string;
+  by?: string;
+}
 export interface AlertLanguages {
   available: { code: string; name: string }[];
   /** Enabled channel → its language code. */
@@ -78,6 +89,8 @@ export const api = {
   alerts: () => request<AlertEvent[]>('/api/alerts'),
   alertLanguages: () => request<AlertLanguages>('/api/alerts/languages'),
   testAlert: (lang?: string) => request<{ lang: string; deliveries: Delivery[] }>('/api/alerts/test', json({ lang })),
+  fieldStatus: () => request<FieldStatus>('/api/field/status'),
+  dispatch: (body: DispatchRequest) => request<{ alert: AlertEvent; fieldClients: number }>('/api/alerts/dispatch', json(body)),
   dashboard: () => request<DashboardSummary>('/api/dashboard'),
   health: () => request<Health>('/api/health'),
   reports: () => request<CitizenReport[]>('/api/reports'),

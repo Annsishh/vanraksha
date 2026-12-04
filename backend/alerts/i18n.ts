@@ -101,6 +101,8 @@ const EN: Strings = {
       body: 'Clearing is inside a restricted zone or outside an approved boundary, and no permission is on file.' }),
     protected_area: (p) => ({ title: `Forest loss inside protected area ${p.pa}`,
       body: `Forest has been lost inside the protected area ${p.pa}. Please inspect immediately.` }),
+    field_check: (p) => ({ title: `Field check requested at ${p.where}`,
+      body: `An officer has asked for this spot to be checked on the ground.${p.note ? ` Note: ${p.note}` : ''}` }),
   },
 };
 
@@ -141,6 +143,8 @@ const HI: Strings = {
       body: 'कटाई प्रतिबंधित क्षेत्र में या स्वीकृत सीमा के बाहर हुई है, और कोई अनुमति दर्ज नहीं है।' }),
     protected_area: (p) => ({ title: `संरक्षित क्षेत्र के अंदर वन हानि — ${p.pa}`,
       body: `संरक्षित क्षेत्र ${p.pa} के अंदर वन नष्ट हुआ है। कृपया तुरंत जाँच करें।` }),
+    field_check: (p) => ({ title: `ज़मीनी जाँच का अनुरोध — ${p.where}`,
+      body: `एक अधिकारी ने इस स्थान की ज़मीनी जाँच का अनुरोध किया है।${p.note ? ` टिप्पणी: ${p.note}` : ''}` }),
   },
 };
 
@@ -181,6 +185,8 @@ const KN: Strings = {
       body: 'ನಿರ್ಬಂಧಿತ ವಲಯದಲ್ಲಿ ಅಥವಾ ಅನುಮೋದಿತ ಗಡಿಯ ಹೊರಗೆ ತೆರವು ನಡೆದಿದೆ; ಯಾವುದೇ ಅನುಮತಿ ದಾಖಲಾಗಿಲ್ಲ.' }),
     protected_area: (p) => ({ title: `ಸಂರಕ್ಷಿತ ಪ್ರದೇಶದೊಳಗೆ ಅರಣ್ಯ ನಷ್ಟ — ${p.pa}`,
       body: `ಸಂರಕ್ಷಿತ ಪ್ರದೇಶ ${p.pa} ಒಳಗೆ ಅರಣ್ಯ ನಷ್ಟವಾಗಿದೆ. ದಯವಿಟ್ಟು ತಕ್ಷಣ ಪರಿಶೀಲಿಸಿ.` }),
+    field_check: (p) => ({ title: `ಸ್ಥಳ ಪರಿಶೀಲನೆಗೆ ವಿನಂತಿ — ${p.where}`,
+      body: `ಈ ಸ್ಥಳವನ್ನು ಖುದ್ದಾಗಿ ಪರಿಶೀಲಿಸಲು ಅಧಿಕಾರಿಯೊಬ್ಬರು ವಿನಂತಿಸಿದ್ದಾರೆ.${p.note ? ` ಟಿಪ್ಪಣಿ: ${p.note}` : ''}` }),
   },
 };
 
@@ -249,6 +255,7 @@ export function sampleEvent(type: AlertType = 'likely_illegal', now = new Date()
     radar_loss: { ha: 2.7 },
     likely_illegal: { ha: 3.8 },
     protected_area: { pa: 'Kudremukh National Park' },
+    field_check: { note: 'Truck tracks reported near the eastern ridge' },
   };
   const p: P = { where, ...params[type] };
   const en = EN.templates[type](p);

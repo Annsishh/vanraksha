@@ -1,0 +1,199 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createKV, type KV } from './kv';
+import { mergeAlerts, arrivedIds, applyVerification, type FieldAlert } from './alerts';
+import { enqueueCheck, flushOutbox, pendingChecks, failedChecks, type PendingCheck, type FlushResult } from './outbox';
+import { api, sendCheck, type AlertImages } from './api';
+import { useFieldStream, useOnline } from './live';
+import { alertRanger } from './notify';
+
+// All of the phone's data in one hook:
+//  · alerts: IndexedDB copy, shown instantly (also with no signal), then
+//    refreshed from /api/alerts and kept live by the SSE stream
+//  · images: before/after crops saved per alert for offline viewing
+//  · outbox: field checks waiting for signal
+
+/** Alerts whose satellite images are saved ahead of a trip. */
+const PREFETCH_IMAGES = 20;
+/** Safety net if the live stream silently dies (some carriers kill idle connections). */
+const FALLBACK_REFRESH_MS = 60_000;
+
+export function useField(started: boolean) {
+  const [kv, setKv] = useState<KV | null>(null);
+  const [persistent, setPersistent] = useState(false);
+  const [alerts, setAlerts] = useState<FieldAlert[]>([]);
+  const [pending, setPending] = useState<PendingCheck[]>([]);
+  const [failed, setFailed] = useState<PendingCheck[]>([]);
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [seen, setSeen] = useState<Set<string>>(new Set());
+  const [banner, setBanner] = useState<FieldAlert | null>(null);
+  const [savedImages, setSavedImages] = useState<Set<string>>(new Set());
+
+  const alertsRef = useRef(alerts);
+  const startedRef = useRef(started);
+  startedRef.current = started;
+  const online = useOnline();
+
+  // ── load the offline copy ──────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { kv, persistent } = await createKV();
+      const [cached, sync, seenIds, withImages] = await Promise.all([
+        kv.get<FieldAlert[]>('alerts'), kv.get<string>('lastSync'), kv.get<string[]>('seen'), kv.get<string[]>('withImages'),
+      ]);
+      if (cancelled) return;
+      alertsRef.current = cached ?? [];
+      setAlerts(alertsRef.current);
+      setLastSync(sync ?? null);
+      setSeen(new Set(seenIds ?? []));
+      setSavedImages(new Set(withImages ?? []));
+      setPending(await pendingChecks(kv));
+      setFailed(await failedChecks(kv));
+      setPersistent(persistent);
+      setKv(kv);
+      // Ask the browser not to evict our data under storage pressure
+      void navigator.storage?.persist?.().catch(() => {});
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const commit = useCallback(async (next: FieldAlert[]) => {
+    alertsRef.current = next;
+    setAlerts(next);
+    await kv?.set('alerts', next);
+  }, [kv]);
+
+  const announce = useCallback((list: FieldAlert[]) => {
+    if (!startedRef.current || !list.length) return;
+    const top = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    setBanner(top);
+    alertRanger(top);
+  }, []);
+
+  // ── images for offline use ─────────────────────────────────────────────
+  /** Saves one alert's crops; counts it only if there is an actual image (unwatched spots have none). */
+  const saveImages = useCallback(async (id: string, images: AlertImages) => {
+    if (!kv) return;
+    await kv.set(`img:${id}`, images);
+    if (!images.before && !images.after) return;
+    setSavedImages((s) => {
+      const next = new Set(s).add(id);
+      void kv.set('withImages', [...next].slice(-200));
+      return next;
+    });
+  }, [kv]);
+
+  const prefetching = useRef(false);
+  const prefetchImages = useCallback(async (list: FieldAlert[]) => {
+    if (!kv || prefetching.current) return;
+    prefetching.current = true;
+    try {
+      for (const a of list.filter((x) => !x.verification).slice(0, PREFETCH_IMAGES)) {
+        if (await kv.get(`img:${a.id}`)) continue;
+        try {
+          await saveImages(a.id, await api.images(a.id));
+        } catch { break; } // offline or server busy: try again on next sync
+      }
+    } finally { prefetching.current = false; }
+  }, [kv, saveImages]);
+
+  const getImages = useCallback(async (id: string): Promise<AlertImages | null> => {
+    const cached = await kv?.get<AlertImages>(`img:${id}`);
+    if (cached) return cached;
+    try {
+      const images = await api.images(id);
+      await saveImages(id, images);
+      return images;
+    } catch { return null; }
+  }, [kv, saveImages]);
+
+  // ── sync ───────────────────────────────────────────────────────────────
+  const refresh = useCallback(async () => {
+    if (!kv) return;
+    try {
+      const incoming = await api.alerts();
+      const prev = alertsRef.current;
+      const next = mergeAlerts(prev, incoming);
+      // Alerts that arrived while the phone was away. A first-ever sync downloads
+      // history, which is not news — only announce when we already had a copy.
+      const dayAgo = Date.now() - 86400e3;
+      const fresh = prev.length
+        ? arrivedIds(prev, next).map((id) => next.find((a) => a.id === id)!).filter((a) => !a.verification && Date.parse(a.createdAt) > dayAgo)
+        : [];
+      await commit(next);
+      const at = new Date().toISOString();
+      setLastSync(at);
+      await kv.set('lastSync', at);
+      setSyncError(null);
+      announce(fresh);
+      void prefetchImages(next);
+    } catch (e) {
+      const msg = (e as Error).message || '';
+      // fetch() reports "Failed to fetch" / "NetworkError…" / a timeout when the server can't be reached
+      setSyncError(/fetch|network|abort|timeout/i.test(msg) || !msg ? 'Server not reachable, showing saved alerts' : msg);
+    }
+  }, [kv, commit, announce, prefetchImages]);
+
+  const flush = useCallback(async (): Promise<FlushResult | null> => {
+    if (!kv) return null;
+    const r = await flushOutbox(kv, sendCheck);
+    setPending(r.remaining);
+    setFailed(await failedChecks(kv));
+    if (r.sent.length) {
+      let next = alertsRef.current;
+      for (const c of r.sent) next = applyVerification(next, { targetId: c.alertId, verdict: c.verdict, at: c.createdAt, note: c.note, by: c.by, location: c.location });
+      await commit(next);
+    }
+    return r;
+  }, [kv, commit]);
+
+  const submitCheck = useCallback(async (check: Parameters<typeof enqueueCheck>[1]) => {
+    if (!kv) throw new Error('Storage is not ready yet');
+    await enqueueCheck(kv, check);
+    setPending(await pendingChecks(kv));
+    return flush();
+  }, [kv, flush]);
+
+  const markSeen = useCallback((id: string) => {
+    setSeen((s) => {
+      if (s.has(id)) return s;
+      const next = new Set(s).add(id);
+      void kv?.set('seen', [...next].slice(-500));
+      return next;
+    });
+  }, [kv]);
+
+  // ── live stream ────────────────────────────────────────────────────────
+  const connected = useFieldStream({
+    onHello: () => { void refresh(); void flush(); },
+    onAlert: (e) => {
+      void commit(mergeAlerts(alertsRef.current, [e.alert]));
+      announce([e.alert]);
+      void prefetchImages([e.alert]);
+    },
+    onVerification: (e) => {
+      if (alertsRef.current.some((a) => a.id === e.targetId)) {
+        void commit(applyVerification(alertsRef.current, { targetId: e.targetId, verdict: e.verdict as any, at: e.at }));
+      }
+    },
+  }, !!kv);
+
+  // Back online → send waiting checks and catch up
+  useEffect(() => { if (online && kv) { void flush(); void refresh(); } }, [online, kv]);
+
+  useEffect(() => {
+    if (!kv) return;
+    const t = setInterval(() => { if (navigator.onLine) void refresh(); }, FALLBACK_REFRESH_MS);
+    return () => clearInterval(t);
+  }, [kv, refresh]);
+
+  return {
+    ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
+    connected, online,
+    refresh, flush, submitCheck, getImages, markSeen,
+    dismissBanner: () => setBanner(null),
+  };
+}
+
+export type FieldState = ReturnType<typeof useField>;

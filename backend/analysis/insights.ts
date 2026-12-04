@@ -1,4 +1,5 @@
 import type { AlertEvent, ScanMetric, ScanSummary } from '../store';
+import { isModelAlert } from './accuracy';
 
 // ---------------------------------------------------------------------------
 // Aggregations behind the dashboard charts and the System page. Pure
@@ -116,7 +117,7 @@ export function dashboardSeries(summaries: Map<string, ScanSummary[]>, alerts: A
 
   const index = new Map(out.map((d, i) => [d.date, i]));
   for (const a of alerts) {
-    if (a.test) continue;
+    if (!isModelAlert(a)) continue;
     const i = index.get(dayKey(a.createdAt));
     if (i != null) out[i].alerts[a.severity]++;
   }

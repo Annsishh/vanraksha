@@ -35,7 +35,7 @@ export async function handleAlertEvent(
 }
 
 /** Before = year-ago (or T-60) image, after = latest image, from the stored scan. */
-async function imagesFor(event: AlertEvent, store: Store): Promise<AlertImages> {
+export async function imagesFor(event: AlertEvent, store: Store): Promise<AlertImages> {
   const rec = await store.getAreaHistory(event.aoi_id);
   if (!rec) return {};
   const after = rec.frames?.[0];

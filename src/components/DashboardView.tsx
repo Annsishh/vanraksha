@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, Bell, BarChart3, Gauge, Map as MapIcon, Megaphone, Radio, ShieldCheck, Target, TreePine, TrendingUp, Wind,
+  Activity, Bell, BarChart3, Gauge, Map as MapIcon, Megaphone, Radio, ShieldCheck, Smartphone, Target, TreePine, TrendingUp, Wind,
 } from 'lucide-react';
 import { api, type AlertEvent, type CitizenReport, type DashboardSummary, type DashboardSeries, type AccuracySummary } from '../lib/api';
 import { DRIVER_META, PRIORITY_META, fmtHa, fmtTonnes, timeAgo } from '../lib/format';
@@ -10,6 +10,7 @@ import { MapView, type MapPoint } from './MapView';
 import { Card, CountUp, Empty, LiveBadge, PriorityBadge, Skeleton, Stat } from './ui';
 import { BarList, PartsBar, StackedBars, TrendArea } from './charts';
 import { TestAlert } from './TestAlert';
+import { FieldDispatch } from './FieldDispatch';
 import { VerifyActions } from './Verify';
 
 const PRIORITIES = ['critical', 'high', 'medium', 'low', 'pending'] as const;
@@ -72,6 +73,11 @@ export function DashboardView({ onOpen }: { onOpen: (aoiId: string) => void }) {
           value={accuracy.precision != null ? `${Math.round(accuracy.precision * 100)}%` : '—'}
           hint={accuracy.alerts.verified ? `${accuracy.alerts.verified} alert(s) checked on ground` : 'No field checks yet'} />
       </div>
+
+      <Card title="Field phones" icon={<Smartphone size={16} />}
+        subtitle="Rangers open the phone app; send them a spot and their phones buzz within a second">
+        <FieldDispatch />
+      </Card>
 
       <div className="grid lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2" title="Tracked forest loss" icon={<TrendingUp size={16} />}
@@ -147,9 +153,10 @@ export function DashboardView({ onOpen }: { onOpen: (aoiId: string) => void }) {
               {alerts.slice(0, 25).map((a) => (
                 <li key={a.id} className="border-l-2 pl-3 space-y-1" style={{ borderColor: PRIORITY_META[a.severity].color }}>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <button onClick={() => onOpen(a.aoi_id)} className="text-sm font-medium text-left hover:text-emerald-300">{a.title}</button>
+                    <button onClick={() => a.aoi_id && onOpen(a.aoi_id)} className="text-sm font-medium text-left hover:text-emerald-300">{a.title}</button>
                     <PriorityBadge priority={a.severity} small />
                     {a.test && <span className="chip">TEST</span>}
+                    {a.type === 'field_check' && <span className="chip"><Smartphone size={10} /> Sent to field{a.dispatch?.by ? ` by ${a.dispatch.by}` : ''}</span>}
                     {a.params?.confirmation && <span className="chip">{String(a.params.confirmation)} · {a.params.confidence}/100</span>}
                   </div>
                   <p className="text-xs text-white/60">{a.message}</p>

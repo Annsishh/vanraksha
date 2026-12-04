@@ -1,5 +1,12 @@
 import type { AlertEvent, CitizenReport, Verification } from '../store';
 
+/**
+ * True for alerts the system raised from imagery. Test alerts and officer
+ * dispatches ("field_check") are not model predictions, so they stay out of
+ * precision and the alert statistics.
+ */
+export const isModelAlert = (a: Pick<AlertEvent, 'test' | 'type'>) => !a.test && a.type !== 'field_check';
+
 // ---------------------------------------------------------------------------
 // Measured accuracy from field ground truth — not a claim, a running tally.
 //
@@ -41,7 +48,7 @@ const weekStart = (iso: string) => {
 };
 
 export function computeAccuracy(alerts: AlertEvent[], verifications: Verification[], reports: CitizenReport[]): AccuracySummary {
-  const real = alerts.filter((a) => !a.test);
+  const real = alerts.filter(isModelAlert);
   const vByTarget = new Map(verifications.map((v) => [v.targetId, v]));
 
   let confirmed = 0, falseAlarms = 0, unsure = 0;

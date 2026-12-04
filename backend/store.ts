@@ -72,7 +72,9 @@ export interface ScanSummary {
 }
 
 export type AlertType = 'active_deforestation' | 'growth' | 'new_clearing_confirmed' | 'mining' | 'industrial' | 'fire' | 'protected_area'
-  | 'recent_clearing' | 'radar_loss' | 'likely_illegal';
+  | 'recent_clearing' | 'radar_loss' | 'likely_illegal'
+  /** Raised by an officer from the dashboard ("send to field phones"), not by a model. */
+  | 'field_check';
 
 /** Values used by the alert templates in backend/alerts/i18n.ts. */
 export type AlertParams = Record<string, string | number | null>;
@@ -94,6 +96,8 @@ export interface AlertEvent {
   /** Sample sent from the dashboard; channels label it as a test. */
   test?: boolean;
   deliveries?: { channel: string; ok: boolean; detail?: string }[];
+  /** Set on alerts an officer dispatched by hand: who sent it and the instruction for the ranger. */
+  dispatch?: { by?: string; note?: string };
   /** Field check by an officer (merged in by the API). */
   verification?: Verification;
 }
@@ -143,6 +147,12 @@ export interface Verification {
   note?: string;
   by?: string;
   at: string;
+  /** Where the checker stood (phone GPS), if shared. */
+  location?: Coords;
+  /** GPS accuracy of `location`, metres. */
+  accuracyM?: number;
+  /** Distance from `location` to the alert spot, metres — evidence the check was done on site. */
+  distanceM?: number;
 }
 
 export const METRICS_LIMIT = 500;

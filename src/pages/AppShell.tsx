@@ -126,7 +126,7 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
               className="glass p-3 border-l-4 shadow-2xl" style={{ borderLeftColor: PRIORITY_META[a.severity].color }}>
               <div className="flex items-start gap-2">
                 <Bell size={15} className="mt-0.5 shrink-0" style={{ color: PRIORITY_META[a.severity].color }} />
-                <button className="text-left flex-1" onClick={() => open(a.aoi_id)}>
+                <button className="text-left flex-1" onClick={() => a.aoi_id && open(a.aoi_id)}>
                   <div className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: PRIORITY_META[a.severity].color }}>{PRIORITY_META[a.severity].label} alert</div>
                   <div className="text-sm font-medium">{a.title}</div>
                 </button>

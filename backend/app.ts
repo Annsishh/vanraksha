@@ -1,18 +1,22 @@
 import express from 'express';
 import cors from 'cors';
+import { networkInterfaces } from 'os';
 import multer from 'multer';
 import exifr from 'exifr';
 import { newJobId, type MonitoringJob } from './pipeline';
 import { markQueued } from './scheduler';
 import type { Coords } from './data_fetcher/sentinel_fetcher';
-import type { CitizenReport, ReportCategory, Store, WatchEntry } from './store';
+import { distanceKm, type CitizenReport, type ReportCategory, type Store, type WatchEntry } from './store';
+import { buildFieldCheckAlert, parseSeverity, DISPATCH_NOTE_MAX, DISPATCH_SEVERITIES } from './alerts/dispatch';
+import { imagesFor } from './alerts/notifier';
+import { lanAddresses } from './field_app';
 import { estimateCarbon } from './analysis/carbon';
 import { planRegion, regionProgress, validateBounds, tileAoiId, REGION_TILE_KM, type Region, type RegionTile, type RegionTileJob } from './regions';
 import { parseLang, previewAll, LANGUAGES, LANGUAGE_NAMES, type Lang } from './alerts/i18n';
 import type { DeliveryResult } from './alerts/channels';
 import { parseBoundaryFile, parseGeoJson, ringsBBox, USER_KINDS, type Boundary, type BoundaryKind } from './legal/boundaries';
 import { authConfig, issueToken, pinMatches, requireOfficer, roleOf, LoginLimiter, type AuthConfig } from './auth';
-import { computeAccuracy } from './analysis/accuracy';
+import { computeAccuracy, isModelAlert } from './analysis/accuracy';
 import { dashboardSeries, summarizeMetrics } from './analysis/insights';
 import type { HotspotFeed } from './sources/hotspots';
 import type { LiveEvent, ScanSummary, Verification } from './store';
@@ -24,6 +28,8 @@ export interface AppDeps {
   producer: { send: (message: any, topic?: string) => Promise<void> };
   /** Topic for region tile jobs (fan-out). */
   regionTopic?: string;
+  /** Alert-event topic the notifier consumes; field dispatches are published here. */
+  eventsTopic?: string;
   newId?: () => string;
   /** Extra health facts (Kafka state, enabled features). */
   health?: () => Promise<Record<string, unknown>>;
@@ -87,6 +93,8 @@ export function createApp(deps: AppDeps) {
   const officer = requireOfficer(auth);
   const limiter = new LoginLimiter();
   let sseClients = 0;
+  /** Open streams from the ranger phone app (/mobile-app/). */
+  let fieldClients = 0;
   app.use(cors());
   app.use(express.json({ limit: '6mb' })); // boundary uploads can be a few MB of GeoJSON
 
@@ -266,11 +274,77 @@ export function createApp(deps: AppDeps) {
     });
     res.write(`retry: 3000\n\n`);
     res.write(`event: hello\ndata: ${JSON.stringify({ at: now().toISOString() })}\n\n`);
+    const field = req.query.client === 'field';
     sseClients++;
+    if (field) fieldClients++;
     const send = (e: LiveEvent) => { res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`); };
     const unsubscribe = deps.store.subscribeLive(send);
     const beat = setInterval(() => res.write(`: ping\n\n`), SSE_HEARTBEAT_MS);
-    req.on('close', () => { clearInterval(beat); unsubscribe(); sseClients--; });
+    req.on('close', () => { clearInterval(beat); unsubscribe(); sseClients--; if (field) fieldClients--; });
+  });
+
+  // ── Ranger phone app ───────────────────────────────────────────────────────
+  // How many phones are listening, and which URLs a phone on the same Wi-Fi
+  // (or through PUBLIC_URL, e.g. an HTTPS tunnel) should open.
+  app.get('/api/field/status', (req, res) => {
+    const port = req.socket.localPort;
+    const lan = lanAddresses(networkInterfaces()).map((ip) => `http://${ip}:${port}/mobile-app/`);
+    const pub = process.env.PUBLIC_URL?.trim().replace(/\/+$/, '');
+    res.json({
+      fieldClients,
+      urls: [...(pub ? [`${pub}/mobile-app/`] : []), ...lan],
+      severities: DISPATCH_SEVERITIES,
+    });
+  });
+
+  // Officer sends a spot to the rangers' phones. Published to Kafka like any
+  // detected alert, so the notifier dedups it, sends Telegram/SMS/voice and
+  // fans it out to every phone via Redis pub/sub → /api/stream.
+  app.post('/api/alerts/dispatch', officer, async (req, res) => {
+    if (!deps.eventsTopic) { res.status(501).json({ error: 'Alert events topic is not wired into this server' }); return; }
+    const severity = parseSeverity(req.body?.severity);
+    if (!severity) { res.status(400).json({ error: `severity must be one of ${DISPATCH_SEVERITIES.join(', ')}` }); return; }
+    try {
+      const aoiId = cleanText(req.body?.aoi_id, 64);
+      let coords: Coords | null;
+      let name = cleanText(req.body?.name, 80);
+      let linked = '';
+      if (aoiId) {
+        const watch = await deps.store.getWatch(aoiId);
+        if (!watch) { res.status(404).json({ error: `Watched area ${aoiId} not found` }); return; }
+        coords = watch.coords;
+        name ||= watch.name;
+        linked = watch.aoi_id;
+      } else {
+        coords = parseCoords(req.body?.coords);
+        if (!coords) { res.status(400).json({ error: `Give aoi_id of a watched area, or ${COORDS_ERROR}` }); return; }
+        // A spot near a watched area inherits its satellite images on the phone
+        linked = (await deps.store.watchesNear(coords, REPORT_LINK_KM))[0] ?? '';
+      }
+      name ||= `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
+      const alert = buildFieldCheckAlert({
+        coords, name, aoi_id: linked, severity,
+        note: cleanText(req.body?.note, DISPATCH_NOTE_MAX) || undefined,
+        by: cleanText(req.body?.by, 60) || undefined,
+      }, now());
+      await deps.producer.send(alert, deps.eventsTopic);
+      console.log(`[API] Field dispatch ${alert.id} (${severity}) → ${deps.eventsTopic}; ${fieldClients} phone(s) listening`);
+      res.status(202).json({ alert, fieldClients });
+    } catch (err) {
+      res.status(503).json({ error: `Could not dispatch: ${(err as Error).message}` });
+    }
+  });
+
+  // Before/after satellite crops for one alert — the phone saves them for offline use
+  app.get('/api/alerts/:id/images', async (req, res) => {
+    try {
+      const alert = (await deps.store.listAlerts()).find((a) => a.id === req.params.id);
+      if (!alert) { res.status(404).json({ error: 'Not found' }); return; }
+      const images = alert.aoi_id ? await imagesFor(alert, deps.store) : {};
+      res.set('Cache-Control', 'private, max-age=3600').json(images);
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
   });
 
   // ── Officer sign-in ────────────────────────────────────────────────────────
@@ -307,7 +381,7 @@ export function createApp(deps: AppDeps) {
         states: dash.byState.filter((s) => s.state !== 'Unknown').length,
         scans24h: m.scans24h,
         medianScanSec: m.p50Ms != null ? Math.round(m.p50Ms / 100) / 10 : null,
-        alerts7d: alerts.filter((a) => !a.test && t - Date.parse(a.createdAt) <= 7 * 86400e3).length,
+        alerts7d: alerts.filter((a) => isModelAlert(a) && t - Date.parse(a.createdAt) <= 7 * 86400e3).length,
         lostHa: Math.round(dash.totals.lostHa * 10) / 10,
         co2Tonnes: Math.round(dash.totals.co2Tonnes),
         atRisk: (dash.byPriority.high ?? 0) + (dash.byPriority.critical ?? 0),
@@ -375,16 +449,26 @@ export function createApp(deps: AppDeps) {
   const verify = (kind: Verification['kind']) => async (req: express.Request, res: express.Response) => {
     const verdict = req.body?.verdict;
     if (!VERDICTS.includes(verdict)) { res.status(400).json({ error: `verdict must be one of ${VERDICTS.join(', ')}` }); return; }
+    // Optional phone GPS fix: where the checker stood
+    const rawLoc = req.body?.location;
+    const location = rawLoc == null ? null : parseCoords(rawLoc);
+    if (rawLoc != null && !location) { res.status(400).json({ error: `location: ${COORDS_ERROR}` }); return; }
+    const acc = Number(req.body?.accuracyM);
     try {
-      const exists = kind === 'alert'
-        ? (await deps.store.listAlerts()).some((a) => a.id === req.params.id)
-        : (await deps.store.listReports()).some((r) => r.id === req.params.id);
-      if (!exists) { res.status(404).json({ error: 'Not found' }); return; }
+      const target = kind === 'alert'
+        ? (await deps.store.listAlerts()).find((a) => a.id === req.params.id)
+        : (await deps.store.listReports()).find((r) => r.id === req.params.id);
+      if (!target) { res.status(404).json({ error: 'Not found' }); return; }
       const v: Verification = {
         targetId: req.params.id, kind, verdict,
         ...(cleanText(req.body?.note, 500) ? { note: cleanText(req.body?.note, 500) } : {}),
         ...(cleanText(req.body?.by, 60) ? { by: cleanText(req.body?.by, 60) } : {}),
         at: now().toISOString(),
+        ...(location ? {
+          location,
+          distanceM: Math.round(distanceKm(location, target.coords) * 1000),
+          ...(Number.isFinite(acc) && acc >= 0 ? { accuracyM: Math.round(acc) } : {}),
+        } : {}),
       };
       await deps.store.saveVerification(v);
       res.json(v);

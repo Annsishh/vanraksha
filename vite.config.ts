@@ -12,6 +12,11 @@ export default defineConfig(({mode}) => {
     },
     build: {
       rollupOptions: {
+        // Two pages: the website and the ranger phone app (served at /mobile-app/)
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          field: path.resolve(__dirname, 'mobile-app/index.html'),
+        },
         output: {
           // Heavy libraries in their own cacheable chunks
           manualChunks: {
