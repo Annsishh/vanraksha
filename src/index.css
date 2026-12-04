@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body { @apply bg-[#0b0f0c] text-white antialiased; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-black transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/40;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center gap-2 rounded-lg border border-white/15 px-3.5 py-2 text-sm text-white/80 transition-colors hover:border-white/30 hover:text-white disabled:opacity-50;
+  }
+  .icon-btn {
+    @apply rounded-md p-2 text-white/50 transition-colors hover:bg-white/5 hover:text-white;
+  }
+  .input {
+    @apply w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm text-white placeholder:text-white/30 focus:border-emerald-400/60 focus:outline-none;
+  }
+  .section-title {
+    @apply text-3xl md:text-4xl font-bold tracking-tight;
+  }
+}
+
+/* Leaflet in dark UI */
+.leaflet-container { background: #0b0f0c; font-family: inherit; }
+.leaflet-control-layers, .leaflet-bar a { background: #161b17 !important; color: #e5e7eb !important; border-color: rgba(255,255,255,0.12) !important; }
+.leaflet-control-layers-expanded { color: #e5e7eb; }
+.leaflet-control-attribution { background: rgba(11,15,12,0.75) !important; color: rgba(255,255,255,0.5) !important; }
+.leaflet-control-attribution a { color: rgba(167,243,208,0.8) !important; }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #161b17; color: #e5e7eb; }
+.leaflet-tooltip { background: #161b17; color: #e5e7eb; border-color: rgba(255,255,255,0.15); }
+.leaflet-tooltip-top:before { border-top-color: #161b17; }
