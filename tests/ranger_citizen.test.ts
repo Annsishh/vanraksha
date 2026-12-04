@@ -146,6 +146,25 @@ describe('citizen API', () => {
     expect(me.stats.total).toBe(1);
   });
 
+  it('the public report list never reveals who filed a report; officers still see it', async () => {
+    const { post, call, officer } = await start();
+    const s = await (await post('/api/citizen/register', { name: 'Asha Rao', login: 'asha@example.org', password: 'forest1' })).json();
+    const f = new FormData();
+    f.append('category', 'logging'); f.append('lat', '15.05'); f.append('lng', '76.62');
+    await call('/api/reports', { method: 'POST', body: f, headers: { 'X-Citizen-Token': s.token } });
+
+    const pub = await (await call('/api/reports')).json();
+    expect(pub).toHaveLength(1);
+    expect(pub[0]).not.toHaveProperty('reporter');
+    expect(pub[0]).not.toHaveProperty('userId');
+    expect(JSON.stringify(pub)).not.toContain('Asha');
+    // A citizen token is not an officer token
+    expect(JSON.stringify(await (await call('/api/reports', { headers: { 'X-Citizen-Token': s.token } })).json())).not.toContain('Asha');
+
+    const forOfficer = await (await call('/api/reports', { headers: officer })).json();
+    expect(forOfficer[0]).toMatchObject({ reporter: 'Asha Rao', userId: s.user.id });
+  });
+
   it('calls onReport after a report is saved (Telegram post) and never fails the request if it throws', async () => {
     const onReport = vi.fn(() => { throw new Error('telegram down'); });
     const { call } = await start({ onReport });
@@ -372,6 +391,11 @@ describe('telegram bot', () => {
     expect((await store.listVerifications()).some((v) => v.targetId === 'alt_1')).toBe(false);
     await bot.handleUpdate(press(callbackData('alert', 'confirmed', 'alt_gone')));
     expect(calls('answerCallbackQuery').at(-1).text).toMatch(/no longer/);
+    await bot.handleUpdate(press(callbackData('report', 'false_alarm', 'rpt_gone')));
+    const last = calls('answerCallbackQuery').at(-1);
+    expect(last.text).toMatch(/report is no longer on this VanRakshak server/);
+    expect(last.text).toMatch(/same bot token/);
+    expect(last.text.length).toBeLessThanOrEqual(200); // Telegram's limit for callback answers
   });
 
   it('answers /status, /today, /alerts and queues /scan', async () => {

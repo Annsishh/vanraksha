@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, HelpCircle, KeyRound, LogOut, ShieldCheck, XCircle } from 'lucide-react';
 import { api, type Verification } from '../lib/api';
 import { setSession, useSession } from '../lib/auth';
+import { setCitizen } from '../lib/citizen';
 
 const VERDICT_UI: Record<Verification['verdict'], { label: string; color: string; icon: typeof CheckCircle2 }> = {
   confirmed: { label: 'Confirmed on ground', color: '#0aac23', icon: CheckCircle2 },
@@ -64,8 +65,19 @@ export function VerifyActions({ id, kind, verification, onDone, compact, by }: {
   );
 }
 
+/**
+ * Officer sign-in replaces any citizen session (one role at a time on a
+ * device), then hands over to the officer's desk.
+ */
+export async function signInOfficer(pin: string, onSignedIn?: () => void) {
+  const r = await api.login(pin);
+  setCitizen(null);
+  setSession({ token: r.token, expiresAt: r.expiresAt });
+  onSignedIn?.();
+}
+
 /** Header control: sign in with the officer PIN (or shows open/dev mode). */
-export function OfficerButton({ mode }: { mode?: 'pin' | 'open' }) {
+export function OfficerButton({ mode, onSignedIn }: { mode?: 'pin' | 'open'; onSignedIn?: () => void }) {
   const session = useSession();
   const [open, setOpen] = useState(false);
   const [pin, setPin] = useState('');
@@ -87,7 +99,7 @@ export function OfficerButton({ mode }: { mode?: 'pin' | 'open' }) {
       {open && (
         <form className="absolute right-0 top-8 w-56 glass p-3 space-y-2 z-[1100]" onSubmit={async (e) => {
           e.preventDefault(); setError(null);
-          try { const r = await api.login(pin); setSession({ token: r.token, expiresAt: r.expiresAt }); setOpen(false); setPin(''); }
+          try { await signInOfficer(pin, onSignedIn); setOpen(false); setPin(''); }
           catch (err) { setError((err as Error).message); }
         }}>
           <input className="input" type="password" inputMode="numeric" autoFocus placeholder="Officer PIN" value={pin} onChange={(e) => setPin(e.target.value)} />

@@ -8,6 +8,7 @@ import { StartScreen } from './components/StartScreen';
 import { AlertList } from './components/AlertList';
 import { AlertDetail } from './components/AlertDetail';
 import { SignInSheet } from './components/SignInSheet';
+import { ForestBackdrop } from '../../src/components/ForestBackdrop';
 
 const STARTED_KEY = 'canopywatch.field.started';
 const AUTH_MODE_KEY = 'canopywatch.field.authMode';
@@ -53,7 +54,12 @@ export default function App() {
   const back = () => { if (history.length > 1 && routeId()) history.back(); else location.hash = ''; };
 
   if (!started) {
-    return <StartScreen onStart={() => { try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* ignore */ } setStarted(true); }} />;
+    return (
+      <>
+        <div className="fixed inset-0 -z-10 pointer-events-none" aria-hidden><ForestBackdrop variant="mobile" /></div>
+        <StartScreen onStart={() => { try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* ignore */ } setStarted(true); }} />
+      </>
+    );
   }
 
   const selected = openId ? field.alerts.find((a) => a.id === openId) : null;
@@ -61,10 +67,11 @@ export default function App() {
 
   return (
     <div className="min-h-dvh flex flex-col max-w-xl mx-auto">
+      <div className="fixed inset-0 -z-10 pointer-events-none" aria-hidden><ForestBackdrop variant="mobile" /></div>
       <header className="sticky top-0 z-20 bg-[#070a08]/90 backdrop-blur border-b border-white/[0.06] px-4 py-3 flex items-center gap-3">
         <div className="h-8 w-8 rounded-lg bg-emerald-500/15 grid place-items-center"><Leaf size={17} className="text-emerald-400" /></div>
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold leading-tight">CanopyWatch Field</p>
+          <p className="text-sm font-semibold leading-tight">VanRakshak Field</p>
           <StatusLine status={status} lastSync={field.lastSync} />
         </div>
         {field.pending.length > 0 && <span className="chip border-amber-400/30 text-amber-200">{field.pending.length} to send</span>}

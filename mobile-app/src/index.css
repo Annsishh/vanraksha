@@ -13,10 +13,10 @@
 }
 
 @layer components {
-  .card { @apply rounded-2xl border border-white/[0.08] bg-white/[0.035]; }
+  .card { @apply rounded-2xl border border-white/[0.08] bg-[#0c110d]/85 backdrop-blur-sm; }
   .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors active:scale-[0.98] disabled:opacity-40 bg-emerald-500 text-black active:bg-emerald-400; }
-  .btn-outline { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors active:scale-[0.98] disabled:opacity-40 border border-white/15 text-white/85 active:bg-white/5; }
-  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/70; }
+  .btn-outline { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors active:scale-[0.98] disabled:opacity-40 border border-white/15 bg-[#0c110d]/75 text-white/85 active:bg-white/5; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0c110d]/80 px-2 py-0.5 text-[11px] text-white/70; }
   .field { @apply w-full rounded-xl border border-white/10 bg-black/40 px-3 py-3 text-base text-white placeholder:text-white/30 focus:border-emerald-400/60 focus:outline-none; }
 }
 

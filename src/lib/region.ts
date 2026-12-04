@@ -4,6 +4,27 @@
 export const TILE_KM = 1.28;
 export const MAX_TILES = 64;
 
+/**
+ * Satellite preview framing a scan tile: the picture's bounding box and where
+ * the tile sits inside it, as fractions of the picture. Same degree maths as
+ * the backend's bboxAround, so the drawn box is exactly the area scanned.
+ */
+export function tilePreview(c: { lat: number; lng: number }, tileKm = TILE_KM, opts: { pad?: number; aspect?: number } = {}) {
+  const pad = opts.pad ?? 1.6;        // picture height = tile × pad
+  const aspect = opts.aspect ?? 4 / 3; // picture width / height
+  const kmPerDegLng = 111.32 * Math.cos((c.lat * Math.PI) / 180);
+  const tileDLat = tileKm / 2 / 111.0, tileDLng = tileKm / 2 / kmPerDegLng;
+  const imgHKm = tileKm * pad, imgWKm = imgHKm * aspect;
+  const dLat = imgHKm / 2 / 111.0, dLng = imgWKm / 2 / kmPerDegLng;
+  return {
+    bbox: [c.lng - dLng, c.lat - dLat, c.lng + dLng, c.lat + dLat] as [number, number, number, number],
+    box: { width: tileDLng / dLng, height: tileDLat / dLat },
+    tileKm,
+    hectares: tileKm * tileKm * 100,
+    picture: { widthKm: imgWKm, heightKm: imgHKm },
+  };
+}
+
 export interface Bounds { south: number; west: number; north: number; east: number; }
 
 /** Bounds from two clicked corners, in any order. */

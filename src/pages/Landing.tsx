@@ -10,6 +10,8 @@ import { api, type LiveStats } from '../lib/api';
 import { useLiveEvent } from '../lib/live';
 import { CountUp } from '../components/ui';
 import type { DriverType } from '../../backend/analysis/drivers';
+import { ForestBackdrop } from '../components/ForestBackdrop';
+import { TILE_KM, tilePreview } from '../lib/region';
 
 const STEPS = [
   { icon: MapIcon, title: 'Drop a pin', text: 'Pick any forest in India on the map, or type coordinates. It joins your watchlist and is rescanned automatically.' },
@@ -55,8 +57,8 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
   useEffect(() => { load(); }, []);
   useLiveEvent(['scan', 'alert', 'watch', 'verification'], () => { load(); });
   return (
-    <div className="min-h-screen text-white">
-      <div className="app-bg" aria-hidden />
+    <div className="on-forest min-h-screen text-white overflow-x-clip">
+      <div className="app-bg" aria-hidden><ForestBackdrop variant="hero" /></div>
       {/* Nav */}
       <header className="sticky top-0 z-50 border-b border-white/5 bg-[#0b0f0c]/85 backdrop-blur">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
@@ -76,14 +78,14 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(16,185,129,0.18),transparent_60%)]" />
         <div className="relative max-w-6xl mx-auto px-6 pt-20 pb-16 grid lg:grid-cols-2 gap-12 items-center">
           <div className="space-y-6">
-            <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-xs text-emerald-300">
+            <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-[#0b1a12]/90 backdrop-blur-sm px-3 py-1 text-xs text-emerald-300">
               <Radio size={12} /> Satellite forest watch for India
             </span>
             <h1 className="text-4xl md:text-6xl font-bold tracking-tight leading-[1.05]">
               Catch forest loss <span className="text-emerald-400">while it's happening</span>, not after it's gone.
             </h1>
             <p className="text-lg text-white/65 max-w-xl">
-              Drop a pin on any forest. CanopyWatch compares a year of satellite imagery, works out whether trees are being
+              Drop a pin on any forest. VanRakshak compares a year of satellite imagery, works out whether trees are being
               logged, mined, built over or burned, and alerts the rangers who can stop it.
             </p>
             <div className="flex flex-wrap gap-3">
@@ -97,7 +99,7 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Live numbers — straight from Redis, refreshed as scans and alerts happen */}
-      <section className="border-y border-white/5 bg-white/[0.02]">
+      <section className="border-y border-white/5 bg-[#070a08]/75 backdrop-blur-[3px]">
         <div className="max-w-6xl mx-auto px-6 py-8 grid grid-cols-2 md:grid-cols-5 gap-6 text-center">
           {[
             [stats ? <CountUp value={stats.watched} /> : '—', 'forest areas under watch'],
@@ -115,15 +117,15 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Problem */}
-      <section className="max-w-6xl mx-auto px-6 py-20 grid md:grid-cols-2 gap-12">
+      <section className="forest-veil max-w-6xl mx-auto px-6 py-20 grid md:grid-cols-2 gap-12">
         <div>
           <h2 className="section-title">The monitoring gap</h2>
-          <p className="text-white/65 mt-4 leading-relaxed">
+          <p className="text-white/80 mt-4 leading-relaxed">
             Illegal logging, mining and encroachment happen in remote, hard-to-patrol terrain — the Western Ghats, the
             Northeast, central India's mineral belt, the Himalayan foothills. Manual review of satellite imagery runs weeks
             or months behind the cutting, monsoon clouds hide the ground, and alerts rarely reach the field staff who can act.
           </p>
-          <p className="text-white/65 mt-4 leading-relaxed">
+          <p className="text-white/80 mt-4 leading-relaxed">
             On steep slopes the cost goes beyond trees: cleared hillsides shed rain faster and hold less soil, making floods
             and landslides worse for the villages below.
           </p>
@@ -134,7 +136,7 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
             [Layers, 'Too vague', '"Forest loss" alone doesn\'t tell an officer whether to send a mining inspector or a fire crew.'],
             [BellRing, 'Too noisy', 'Duplicate and false alerts train people to ignore them.'],
           ].map(([Icon, t, d]: any) => (
-            <div key={t} className="flex gap-4 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+            <div key={t} className="flex gap-4 rounded-xl border border-white/10 bg-[#0b100c]/80 backdrop-blur-sm p-4">
               <Icon className="text-red-300 shrink-0 mt-0.5" size={20} />
               <div><div className="font-semibold">{t}</div><div className="text-sm text-white/60">{d}</div></div>
             </div>
@@ -143,12 +145,12 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* How it works */}
-      <section id="how" className="bg-white/[0.02] border-y border-white/5">
+      <section id="how" className="bg-[#070a08]/75 backdrop-blur-[3px] border-y border-white/5">
         <div className="max-w-6xl mx-auto px-6 py-20">
           <h2 className="section-title text-center">How it works</h2>
           <div className="grid md:grid-cols-4 gap-4 mt-12">
             {STEPS.map(({ icon: Icon, title, text }, i) => (
-              <div key={title} className="rounded-2xl border border-white/10 bg-[#0b0f0c] p-5 relative">
+              <div key={title} className="rounded-2xl border border-white/10 bg-[#0b0f0c]/90 backdrop-blur-sm p-5 relative">
                 <div className="text-[11px] font-mono text-emerald-400/70">0{i + 1}</div>
                 <Icon className="text-emerald-400 mt-3" size={26} />
                 <h3 className="font-semibold mt-3">{title}</h3>
@@ -160,15 +162,15 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Detects */}
-      <section id="detects" className="max-w-6xl mx-auto px-6 py-20">
+      <section id="detects" className="forest-veil max-w-6xl mx-auto px-6 py-20">
         <h2 className="section-title">Not just "forest lost" — <span className="text-emerald-400">why</span> it was lost</h2>
-        <p className="text-white/60 mt-3 max-w-3xl">
+        <p className="text-white/75 mt-3 max-w-3xl">
           The YOLO model finds cleared patches. Spectral indices (NDVI, NBR, MNDWI, NDBI, BSI) on the same pixels a year apart say what replaced the
           forest, and map data confirms the cause. Every label comes with its evidence.
         </p>
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-10">
           {DETECTS.map(({ icon: Icon, title, text, color }) => (
-            <div key={title} className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+            <div key={title} className="rounded-2xl border border-white/10 bg-[#0b100c]/80 backdrop-blur-sm p-5">
               <span className="w-10 h-10 rounded-lg flex items-center justify-center" style={{ background: `${color}22`, color }}><Icon size={20} /></span>
               <h3 className="font-semibold mt-4">{title}</h3>
               <p className="text-sm text-white/60 mt-1.5">{text}</p>
@@ -178,15 +180,15 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Catch it early */}
-      <section id="early" className="max-w-6xl mx-auto px-6 pb-20">
+      <section id="early" className="forest-veil max-w-6xl mx-auto px-6 pb-20">
         <h2 className="section-title">Catch it <span className="text-emerald-400">while it's happening</span></h2>
-        <p className="text-white/60 mt-3 max-w-3xl">
+        <p className="text-white/75 mt-3 max-w-3xl">
           Illegal logging is fast and small: a crew can clear a hectare in two days and leave. Comparing with last year alone is too slow and
-          too coarse, so CanopyWatch also watches the newest passes, uses radar under cloud, and checks whether the land was allowed to be cleared.
+          too coarse, so VanRakshak also watches the newest passes, uses radar under cloud, and checks whether the land was allowed to be cleared.
         </p>
         <div className="grid sm:grid-cols-2 gap-4 mt-10">
           {FAST.map(({ icon: Icon, title, text }) => (
-            <div key={title} className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.04] p-5 flex gap-4">
+            <div key={title} className="rounded-2xl border border-emerald-400/20 bg-[#0c150f]/85 backdrop-blur-sm p-5 flex gap-4">
               <span className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center bg-emerald-500/15 text-emerald-300"><Icon size={20} /></span>
               <div><h3 className="font-semibold">{title}</h3><p className="text-sm text-white/60 mt-1.5">{text}</p></div>
             </div>
@@ -195,7 +197,7 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* India */}
-      <section id="india" className="bg-white/[0.02] border-y border-white/5">
+      <section id="india" className="bg-[#070a08]/75 backdrop-blur-[3px] border-y border-white/5">
         <div className="max-w-6xl mx-auto px-6 py-20">
           <h2 className="section-title">Built for India's forests</h2>
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-10">
@@ -210,9 +212,9 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Architecture */}
-      <section id="stack" className="max-w-6xl mx-auto px-6 py-20">
+      <section id="stack" className="forest-veil max-w-6xl mx-auto px-6 py-20">
         <h2 className="section-title">Under the hood</h2>
-        <p className="text-white/60 mt-3 max-w-3xl">A streaming pipeline that handles one area or thousands without the browser waiting on satellites.</p>
+        <p className="text-white/75 mt-3 max-w-3xl">A streaming pipeline that handles one area or thousands without the browser waiting on satellites.</p>
         <Architecture />
         <div className="grid md:grid-cols-3 gap-4 mt-8 text-sm">
           <div className="rounded-xl border border-white/10 p-4"><b className="text-emerald-300">Kafka</b><p className="text-white/60 mt-1">Monitoring requests, region tiles (fanned out over 4 partitions), alert and fire events flow through topics, so API, workers and the notifier scale independently.</p></div>
@@ -222,7 +224,7 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* Sources + honesty */}
-      <section className="bg-white/[0.02] border-y border-white/5">
+      <section className="bg-[#070a08]/75 backdrop-blur-[3px] border-y border-white/5">
         <div className="max-w-6xl mx-auto px-6 py-16 grid md:grid-cols-2 gap-12">
           <div>
             <h3 className="font-semibold flex items-center gap-2"><Database size={18} className="text-emerald-400" /> Open data, cited on every report</h3>
@@ -244,10 +246,10 @@ export function Landing({ navigate }: { navigate: (hash: string) => void }) {
       </section>
 
       {/* CTA */}
-      <section className="max-w-6xl mx-auto px-6 py-20 text-center">
+      <section className="forest-veil max-w-6xl mx-auto px-6 py-20 text-center">
         <h2 className="text-3xl md:text-4xl font-bold tracking-tight">Put a forest on watch in under a minute.</h2>
         <p className="text-white/60 mt-3">Start from today's live forest-fire hotspots, or click any forest in India.</p>
-        <button onClick={launch} className="btn-primary px-6 py-3 text-base mt-8">Launch CanopyWatch <ArrowRight size={16} /></button>
+        <button onClick={launch} className="btn-primary px-6 py-3 text-base mt-8">Launch VanRakshak <ArrowRight size={16} /></button>
       </section>
 
       <footer className="border-t border-white/5">
@@ -274,6 +276,8 @@ function HeroVisual({ stats, onOpen, onLaunch }: { stats: LiveStats | null; onOp
     );
   }
   const p = PRIORITY_META[f.priority as keyof typeof PRIORITY_META] ?? PRIORITY_META.pending;
+  const view = tilePreview(f.coords, f.tileKm ?? TILE_KM);
+  const km = view.tileKm.toFixed(2).replace(/0$/, '');
   return (
     <div className="relative glass p-4 shadow-2xl shadow-emerald-900/20">
       <div className="flex items-center justify-between text-xs text-white/60 mb-3">
@@ -282,8 +286,14 @@ function HeroVisual({ stats, onOpen, onLaunch }: { stats: LiveStats | null; onOp
       </div>
       <button onClick={() => onOpen(f.aoi_id)} className="block w-full rounded-lg overflow-hidden border border-white/10 aspect-[4/3] relative group">
         <img alt={`Satellite view of ${f.name}`} className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity"
-          src={`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=${f.coords.lng - 0.009},${f.coords.lat - 0.007},${f.coords.lng + 0.009},${f.coords.lat + 0.007}&bboxSR=4326&imageSR=3857&size=640,480&format=jpg&f=image`} />
-        <span className="absolute inset-0 m-auto w-1/3 h-[43%] border-2 border-emerald-400/80 rounded-sm" aria-hidden />
+          src={`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=${view.bbox.join(',')}&bboxSR=4326&imageSR=3857&size=640,480&format=jpg&f=image`} />
+        {/* The exact tile VanRakshak scans, sized from the server's tile size */}
+        <span className="absolute inset-0 m-auto border-2 border-emerald-400/80 rounded-sm" aria-hidden
+          style={{ width: `${(view.box.width * 100).toFixed(2)}%`, height: `${(view.box.height * 100).toFixed(2)}%` }}>
+          <span className="absolute -top-[22px] left-0 whitespace-nowrap rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
+            Scanned tile · {km} × {km} km · {Math.round(view.hectares)} ha
+          </span>
+        </span>
         <span className="absolute bottom-2 left-2 text-[10px] font-mono bg-black/60 rounded px-1.5 py-0.5">{f.coords.lat.toFixed(4)}°N, {f.coords.lng.toFixed(4)}°E</span>
       </button>
       <div className="mt-3 space-y-1.5 text-xs">
@@ -302,7 +312,7 @@ function HeroVisual({ stats, onOpen, onLaunch }: { stats: LiveStats | null; onOp
 
 function Architecture() {
   const Box = ({ icon: Icon, title, sub, accent }: any) => (
-    <div className={`rounded-xl border px-3 py-3 text-center ${accent ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-white/10 bg-white/[0.03]'}`}>
+    <div className={`rounded-xl border px-3 py-3 text-center ${accent ? 'border-emerald-400/40 bg-emerald-400/5' : 'border-white/10 bg-[#0b100c]/80 backdrop-blur-sm'}`}>
       <Icon size={18} className="mx-auto text-emerald-400" />
       <div className="text-sm font-semibold mt-1.5">{title}</div>
       <div className="text-[11px] text-white/50">{sub}</div>

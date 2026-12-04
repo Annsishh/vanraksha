@@ -245,7 +245,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CanopyWatch running on http://localhost:${PORT}`);
+    console.log(`VanRakshak running on http://localhost:${PORT}`);
     console.log(`Ranger phone app:   http://<this-PC's-Wi-Fi-IP>:${PORT}/mobile-app/  (Dashboard → Field phones shows the exact link + QR)`);
   });
 }

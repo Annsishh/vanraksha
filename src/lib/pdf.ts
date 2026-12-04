@@ -87,7 +87,7 @@ export function buildReportPdf(r: AreaRecord, generatedAt = new Date(), extras: 
 
   // Title band
   doc.setFillColor(11, 15, 12).rect(0, 0, W, 30, 'F');
-  doc.setTextColor(52, 211, 153).setFont('helvetica', 'bold').setFontSize(18).text('CanopyWatch', M, 13);
+  doc.setTextColor(52, 211, 153).setFont('helvetica', 'bold').setFontSize(18).text('VanRakshak', M, 13);
   doc.setTextColor(230).setFontSize(10).setFont('helvetica', 'normal')
     .text('Forest change evidence report - preliminary, for field verification', M, 20)
     .text(`Generated ${generatedAt.toISOString().replace('T', ' ').slice(0, 16)} UTC`, M, 25);
@@ -312,7 +312,7 @@ export function buildReportPdf(r: AreaRecord, generatedAt = new Date(), extras: 
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i).setFont('helvetica', 'normal').setFontSize(8).setTextColor(150)
-      .text(`CanopyWatch · ${r.aoi_id}${extras.evidence ? ` · Ref ${extras.evidence.ref}` : ''} · page ${i}/${pages}`, W / 2, 292, { align: 'center' });
+      .text(`VanRakshak · ${r.aoi_id}${extras.evidence ? ` · Ref ${extras.evidence.ref}` : ''} · page ${i}/${pages}`, W / 2, 292, { align: 'center' });
   }
   return doc;
 }
@@ -375,7 +375,7 @@ export function buildReceiptPdf(r: CitizenReport | MyReport, opts: {
   const W = 210, M = 16;
   const gen = opts.generatedAt ?? new Date();
   doc.setFillColor(11, 15, 12).rect(0, 0, W, 28, 'F');
-  doc.setTextColor(52, 211, 153).setFont('helvetica', 'bold').setFontSize(17).text('CanopyWatch', M, 12);
+  doc.setTextColor(52, 211, 153).setFont('helvetica', 'bold').setFontSize(17).text('VanRakshak', M, 12);
   doc.setTextColor(230).setFont('helvetica', 'normal').setFontSize(10).text('Acknowledgement of a citizen forest report', M, 19);
   doc.setFontSize(8.5).text(`Issued ${gen.toISOString().replace('T', ' ').slice(0, 16)} UTC`, M, 24);
   if (opts.evidence) doc.setFont('courier', 'bold').setFontSize(10).setTextColor(255).text(`Ref ${opts.evidence.ref}`, W - M, 14, { align: 'right' });
@@ -427,7 +427,7 @@ export function buildReceiptPdf(r: CitizenReport | MyReport, opts: {
     if (opts.qrDataUrl) doc.addImage(opts.qrDataUrl, 'PNG', W - M - qr, y - 5, qr, qr);
   }
   doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(150)
-    .text('CanopyWatch - citizen report acknowledgement. Reports are reviewed by forest officers; false reports may be ignored.', W / 2, 290, { align: 'center' });
+    .text('VanRakshak - citizen report acknowledgement. Reports are reviewed by forest officers; false reports may be ignored.', W / 2, 290, { align: 'center' });
   return doc;
 }
 
@@ -458,7 +458,7 @@ export async function downloadReceipt(r: CitizenReport | MyReport, deps: {
     verifyUrl ? qrFor(verifyUrl) : Promise.resolve(null),
     r.photoMime ? toDataUrl(`/api/reports/${r.id}/photo`) : Promise.resolve(null),
   ]);
-  buildReceiptPdf(r, { reporterName: deps.reporterName, evidence, qrDataUrl, verifyUrl, photoDataUrl }).save(`canopywatch-receipt-${r.id}.pdf`);
+  buildReceiptPdf(r, { reporterName: deps.reporterName, evidence, qrDataUrl, verifyUrl, photoDataUrl }).save(`vanrakshak-receipt-${r.id}.pdf`);
 }
 
 /** Plain report, built offline (kept for callers that don't need the fingerprint). */
@@ -467,4 +467,4 @@ export function downloadReport(r: AreaRecord) {
 }
 
 export const reportFileName = (r: AreaRecord) =>
-  `canopywatch-${(r.name ?? r.aoi_id).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || r.aoi_id}.pdf`;
+  `vanrakshak-${(r.name ?? r.aoi_id).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || r.aoi_id}.pdf`;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Bell, Camera, Crosshair, Eye, Gavel, Grid3x3, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
+import { ArrowLeft, Bell, Camera, Eye, Gavel, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
 import { api, type AlertEvent, type Health } from '../lib/api';
 import { useScanJob } from '../lib/useScanJob';
 import { useLiveConnected, useLiveEvent } from '../lib/live';
@@ -12,7 +12,6 @@ import { ReportView } from '../components/ReportView';
 import { RegionView } from '../components/RegionView';
 import { BoundaryView } from '../components/BoundaryView';
 import { SystemView } from '../components/SystemView';
-import { AccuracyView } from '../components/AccuracyView';
 import { RangerView } from '../components/RangerView';
 import { MyReportsView, CitizenButton } from '../components/MyReportsView';
 import { OfficerButton } from '../components/Verify';
@@ -20,14 +19,13 @@ import { LiveBadge } from '../components/ui';
 import { Logo } from './Logo';
 
 import type { Tab } from '../lib/route';
+import { ForestBackdrop } from '../components/ForestBackdrop';
 
 const TABS: { id: Tab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
   { id: 'scan', label: 'Scan', icon: Search },
-  { id: 'region', label: 'Region', icon: Grid3x3 },
   { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'ranger', label: 'Rangers', icon: Shield },
-  { id: 'accuracy', label: 'Accuracy', icon: Crosshair },
   { id: 'system', label: 'System', icon: Server },
   { id: 'boundaries', label: 'Boundaries', icon: Gavel },
   { id: 'report', label: 'Report', icon: Camera },
@@ -79,7 +77,7 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
 
   return (
     <div className="min-h-screen text-white">
-      <div className="app-bg" aria-hidden />
+      <div className="app-bg" aria-hidden><ForestBackdrop variant="app" /></div>
       <header className="sticky top-0 z-[1000] border-b border-white/[0.07] bg-[#070a08]/80 backdrop-blur-xl">
         <div className="max-w-[1440px] mx-auto px-4 md:px-6 h-16 flex items-center gap-3">
           <button onClick={() => navigate('#/')} className="flex items-center gap-2 text-white/60 hover:text-white shrink-0" title="Back to home">
@@ -103,13 +101,13 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
                 {services.filter(Boolean).length}/{services.length} services
               </span>
             )}
-            <CitizenButton onOpen={() => navigate('#/app/me')} />
-            <OfficerButton mode={health?.auth} />
+            <CitizenButton onOpen={() => navigate('#/citizen')} />
+            <OfficerButton mode={health?.auth} onSignedIn={() => navigate('#/app/ranger')} />
           </div>
         </div>
       </header>
 
-      <main className="max-w-[1440px] mx-auto px-4 md:px-6 py-6">
+      <main className="on-forest max-w-[1440px] mx-auto px-4 md:px-6 py-6">
         <AnimatePresence mode="wait">
           <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
             {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} onOpen={open} />}
@@ -117,9 +115,8 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
             {tab === 'boundaries' && <BoundaryView />}
             {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} />}
             {tab === 'dashboard' && <DashboardView onOpen={open} />}
-            {tab === 'accuracy' && <AccuracyView onOpen={open} />}
             {tab === 'system' && <SystemView />}
-            {tab === 'report' && <ReportView onMyReports={() => navigate('#/app/me')} />}
+            {tab === 'report' && <ReportView onMyReports={() => navigate('#/citizen')} />}
             {tab === 'ranger' && <RangerView onOpen={open} authMode={health?.auth} />}
             {tab === 'me' && <MyReportsView onReport={() => navigate('#/app/report')} onOpen={open} />}
           </motion.div>

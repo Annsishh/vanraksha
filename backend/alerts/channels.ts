@@ -52,7 +52,7 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
 
   if (lang === 'en') {
     return [
-      `${icon} ${b(`CanopyWatch ${e.test ? 'TEST · ' : ''}${e.severity.toUpperCase()}`)}`,
+      `${icon} ${b(`VanRakshak ${e.test ? 'TEST · ' : ''}${e.severity.toUpperCase()}`)}`,
       b(e.title),
       esc(e.message),
       `📍 ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,
@@ -66,7 +66,7 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
   const s = STRINGS[lang];
   const loc = localize(e, lang);
   return [
-    `${icon} ${b(`CanopyWatch ${e.test ? `${s.test} · ` : ''}${loc.priorityLabel}: ${loc.severity}`)}`,
+    `${icon} ${b(`VanRakshak ${e.test ? `${s.test} · ` : ''}${loc.priorityLabel}: ${loc.severity}`)}`,
     b(loc.title),
     esc(loc.body),
     `📍 ${s.location}: ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,

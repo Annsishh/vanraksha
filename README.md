@@ -1,8 +1,8 @@
-# CanopyWatch
+# VanRakshak
 
 **Satellite forest-loss monitoring for India, built so rangers get a precise, prioritised alert instead of a monthly report.**
 
-Illegal logging, mining and encroachment happen in places nobody is watching. India's official forest survey (ISFR) is published every two years; by the time it shows a clearing, the forest is gone. CanopyWatch watches the places you pick and re-checks them each time a new Sentinel-2 image arrives, which is roughly every 5 days. It tells you **what changed, what probably caused it, whether it is inside a protected area, and how urgent it is**.
+Illegal logging, mining and encroachment happen in places nobody is watching. India's official forest survey (ISFR) is published every two years; by the time it shows a clearing, the forest is gone. VanRakshak watches the places you pick and re-checks them each time a new Sentinel-2 image arrives, which is roughly every 5 days. It tells you **what changed, what probably caused it, whether it is inside a protected area, and how urgent it is**.
 
 No subscription. Everything runs on free, public data.
 
@@ -10,7 +10,7 @@ No subscription. Everything runs on free, public data.
 
 ## What it does
 
-For any coordinate (one click on the map), CanopyWatch:
+For any coordinate (one click on the map), VanRakshak:
 
 1. **Fetches imagery.** It pulls the clearest Sentinel-2 image (10 m) from four windows: now, 30 days ago, 60 days ago and one year ago. Clouds are checked pixel by pixel on the exact 1.28 km tile.
 2. **Measures real change.** It compares the image with the same season last year using spectral indices (NDVI, NBR, MNDWI, NDBI, BSI). Each changed pixel is classified as **canopy loss, new built-up / industrial, bare soil / mining, new water, burned, or regrowth**.
@@ -141,7 +141,7 @@ Every external call has a timeout and fails soft. If one source is down (Overpas
 
 ### Why Sentinel-2 and not ISRO imagery?
 
-ISRO's raw imagery (Resourcesat LISS-IV, Cartosat) needs an authenticated Bhuvan/NRSC account, and its public WMS returns HTTP 403 for raster tiles. CanopyWatch therefore uses **ISRO Bhuvan for official Indian context**: state boundaries and the LULC map, queried live. Imagery comes from **ESA Sentinel-2**, which is free, global and refreshed every 5 days. With Bhuvan or NRSC credentials, LISS-IV could be added as another imagery source behind the same `fetchBands` interface.
+ISRO's raw imagery (Resourcesat LISS-IV, Cartosat) needs an authenticated Bhuvan/NRSC account, and its public WMS returns HTTP 403 for raster tiles. VanRakshak therefore uses **ISRO Bhuvan for official Indian context**: state boundaries and the LULC map, queried live. Imagery comes from **ESA Sentinel-2**, which is free, global and refreshed every 5 days. With Bhuvan or NRSC credentials, LISS-IV could be added as another imagery source behind the same `fetchBands` interface.
 
 ---
 

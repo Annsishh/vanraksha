@@ -6,7 +6,7 @@ export function Logo({ small }: { small?: boolean }) {
         <path d="M16 6 L24 18 H19 L23 25 H9 L13 18 H8 Z" fill="#052e1f" />
         <circle cx="24.5" cy="8" r="2.5" fill="#ecfdf5" />
       </svg>
-      <span className={`font-bold tracking-tight ${small ? 'text-base' : 'text-lg'} text-white`}>Canopy<span className="text-emerald-400">Watch</span></span>
+      <span className={`font-bold tracking-tight ${small ? 'text-base' : 'text-lg'} text-white`}>Van<span className="text-emerald-400">Rakshak</span></span>
     </span>
   );
 }

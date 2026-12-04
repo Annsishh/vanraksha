@@ -362,7 +362,7 @@ function ConfidenceCard({ record }: { record: AreaRecord }) {
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-[10px] text-white/35">An evidence score from transparent rules (capped at 95). Measured field precision is on the Accuracy tab.</p>
+      <p className="mt-2 text-[10px] text-white/35">An evidence score from transparent rules (capped at 95). Measured field precision is on the Dashboard.</p>
     </Card>
   );
 }

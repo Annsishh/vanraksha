@@ -155,7 +155,7 @@ describe('handleAlertEvent (Redis dedup)', () => {
 describe('channels', () => {
   it('formats a readable message with a satellite Maps link', () => {
     const text = formatText(event);
-    expect(text).toMatch(/CanopyWatch HIGH/);
+    expect(text).toMatch(/VanRakshak HIGH/);
     expect(text).toContain(mapsLink(event));
     expect(mapsLink(event)).toBe('https://www.google.com/maps?q=12.50000,75.80000&t=k');
     expect(formatText({ ...event, title: 'a <b> & c' }, true)).toContain('a &lt;b&gt; &amp; c');

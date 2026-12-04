@@ -17,10 +17,10 @@ export function AlertList({ field, fix, onOpen }: { field: FieldState; fix: Fix 
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0c110d]/90 backdrop-blur-sm border border-white/[0.08]">
         {(['todo', 'done'] as const).map((t) => (
           <button key={t} onClick={() => setTab(t)}
-            className={`rounded-lg py-2 text-sm font-medium ${tab === t ? 'bg-white/10 text-white' : 'text-white/50'}`}>
+            className={`rounded-lg py-2 text-sm font-medium ${tab === t ? 'bg-white/10 text-white' : 'text-white/60'}`}>
             {t === 'todo' ? `To check (${todo.length})` : `Checked (${done.length})`}
           </button>
         ))}

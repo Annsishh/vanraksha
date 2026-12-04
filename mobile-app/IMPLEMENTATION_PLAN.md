@@ -1,4 +1,4 @@
-# CanopyWatch Field: ranger phone app, implementation plan
+# VanRakshak Field: ranger phone app, implementation plan
 
 **Goal:** a ranger opens an app on their phone. When an officer creates an alert on the main website, or a scan raises one, the phone shows it within about a second. The ranger then navigates to the spot and records a field check, even without mobile signal.
 

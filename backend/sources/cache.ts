@@ -32,4 +32,4 @@ export class TtlCache<V> {
 export const coordKey = (lat: number, lng: number, digits = 3) => `${lat.toFixed(digits)},${lng.toFixed(digits)}`;
 
 /** Generic client name for public APIs (no personal details, per their usage policies). */
-export const USER_AGENT = 'CanopyWatch/1.0 (forest-monitoring research prototype)';
+export const USER_AGENT = 'VanRakshak/1.0 (forest-monitoring research prototype)';

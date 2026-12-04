@@ -36,7 +36,7 @@ const VERDICT_TEXT: Record<Verification['verdict'], string> = {
 };
 
 export const HELP_TEXT = [
-  '🌳 <b>CanopyWatch ranger bot</b>',
+  '🌳 <b>VanRakshak ranger bot</b>',
   'Tap the buttons under an alert: ✅ confirmed · ❌ false alarm · ❔ unsure · 🚶 on my way.',
   '',
   '/status – open alerts and who is responding',
@@ -81,7 +81,7 @@ export class TelegramBot {
     const answer = (text: string, alert = false) =>
       this.call('answerCallbackQuery', { callback_query_id: cq.id, text, show_alert: alert }).catch(() => {});
     const chatId = String(cq.message?.chat?.id ?? '');
-    if (!this.allowed.has(chatId)) { await answer('This chat is not linked to CanopyWatch.', true); return; }
+    if (!this.allowed.has(chatId)) { await answer('This chat is not linked to VanRakshak.', true); return; }
     const parsed = parseCallback(cq.data);
     if (!parsed) { await answer('Unknown button.'); return; }
     if (parsed.action === 'noop') { await answer('Already recorded.'); return; }
@@ -90,7 +90,12 @@ export class TelegramBot {
     const target = parsed.kind === 'alert'
       ? (await store.listAlerts()).find((a) => a.id === parsed.id)
       : (await store.listReports()).find((r) => r.id === parsed.id);
-    if (!target) { await answer('This alert is no longer in the feed.', true); return; }
+    if (!target) {
+      // Usually means a second VanRakshak server (another PC, a teammate's laptop) is polling this bot
+      // with its own database: Telegram hands each button press to whichever server asked last.
+      await answer(`This ${parsed.kind} is no longer on this VanRakshak server. If it was sent just now, another server is running with the same bot token: keep one running, or set TELEGRAM_BOT_POLL=false on the rest.`, true);
+      return;
+    }
 
     const by = displayName(cq.from);
     const at = this.now().toISOString();
@@ -137,7 +142,7 @@ export class TelegramBot {
     }).catch((err) => console.warn('[TelegramBot] reply failed:', err?.response?.data?.description ?? err?.message));
 
     if (!this.allowed.has(chatId)) {
-      if (cmd === 'start' || cmd === 'help' || cmd === 'chatid') await reply(`This chat is not linked to CanopyWatch.\nChat id: <code>${escapeHtml(chatId)}</code> — put it in TELEGRAM_CHAT_ID to link it.`);
+      if (cmd === 'start' || cmd === 'help' || cmd === 'chatid') await reply(`This chat is not linked to VanRakshak.\nChat id: <code>${escapeHtml(chatId)}</code> — put it in TELEGRAM_CHAT_ID to link it.`);
       return;
     }
     switch (cmd) {
@@ -173,7 +178,7 @@ export class TelegramBot {
     const { s } = await this.summary();
     const watched = (await this.deps.store.listWatches()).length;
     return [
-      '📊 <b>CanopyWatch status</b>',
+      '📊 <b>VanRakshak status</b>',
       `Watched areas: <b>${watched}</b>`,
       `Open alerts: <b>${s.stats.open}</b> · awaiting response: <b>${s.stats.awaitingResponse}</b> · on the way: <b>${s.stats.onTheWay}</b>`,
       `Overdue (no response > ${fmtMinutes(s.escalateAfterMin)}): <b>${s.stats.overdue}</b>`,

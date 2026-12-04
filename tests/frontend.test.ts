@@ -55,7 +55,7 @@ describe('format helpers', () => {
     expect('PRESETS' in format).toBe(false);
   });
   it('routes to the new Accuracy and System tabs', () => {
-    expect(route('#/app/accuracy')).toEqual({ page: 'app', tab: 'accuracy' });
+    expect(route('#/app/accuracy')).toEqual({ page: 'app', tab: 'scan' }); // Accuracy tab removed; old links fall back
     expect(route('#/app/system')).toEqual({ page: 'app', tab: 'system' });
   });
 });

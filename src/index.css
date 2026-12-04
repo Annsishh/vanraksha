@@ -18,7 +18,7 @@
     @apply inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-black transition-all hover:bg-emerald-400 hover:shadow-[0_0_24px_-4px_rgba(16,185,129,0.6)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/40 disabled:shadow-none;
   }
   .btn-secondary {
-    @apply inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/[0.02] px-3.5 py-2 text-sm text-white/80 transition-colors hover:border-white/30 hover:bg-white/[0.05] hover:text-white disabled:opacity-50;
+    @apply inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0c110d]/75 backdrop-blur-sm px-3.5 py-2 text-sm text-white/80 transition-colors hover:border-white/30 hover:bg-white/[0.05] hover:text-white disabled:opacity-50;
   }
   .btn-ghost {
     @apply inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-white/60 transition-colors hover:bg-white/5 hover:text-white disabled:opacity-40;
@@ -33,12 +33,27 @@
     @apply text-3xl md:text-4xl font-bold tracking-tight;
   }
   .glass {
-    @apply rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.045] to-white/[0.015] backdrop-blur-sm;
+    @apply rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.045] to-white/[0.015] backdrop-blur-md;
+    /* Solid enough that the forest backdrop never competes with the content */
+    background-color: rgba(9, 13, 10, 0.78);
     box-shadow: inset 0 1px 0 0 rgba(255,255,255,0.05), 0 20px 40px -24px rgba(0,0,0,0.6);
   }
   .glass-hover { @apply transition-colors hover:border-emerald-400/25; }
   .kbd { @apply rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-white/60; }
-  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/70; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0c110d]/80 px-2 py-0.5 text-[11px] text-white/70 backdrop-blur-sm; }
+}
+
+/* Text that sits straight on the forest backdrop gets a soft dark halo */
+.on-forest { text-shadow: 0 1px 2px rgba(0,0,0,0.55), 0 0 14px rgba(0,0,0,0.6); }
+.on-forest .btn-primary, .on-forest .btn-primary *, .on-forest input, .on-forest textarea, .on-forest select,
+.on-forest .leaflet-container, .on-forest .recharts-wrapper { text-shadow: none; }
+
+/* Full-bleed soft veil for landing sections that have no band of their own:
+   the canopy stays visible at the edges but calms down behind body text */
+.forest-veil { position: relative; isolation: isolate; }
+.forest-veil::before {
+  content: ''; position: absolute; z-index: -1; top: 0; bottom: 0; left: calc(50% - 50vw); right: calc(50% - 50vw);
+  background: linear-gradient(90deg, rgba(7,10,8,0.5), rgba(7,10,8,0.76) 20%, rgba(7,10,8,0.76) 80%, rgba(7,10,8,0.5));
 }
 
 /* Ambient background: slow-drifting aurora + faint survey grid */

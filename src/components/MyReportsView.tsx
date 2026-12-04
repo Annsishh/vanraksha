@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import {
-  BadgeCheck, Camera, CheckCircle2, Circle, Download, FileText, LogIn, LogOut, MapPin, Satellite, Send, ShieldCheck, UserPlus, UserRound,
+  BadgeCheck, Camera, CheckCircle2, Circle, Download, FileText, LogIn, MapPin, Satellite, Send, ShieldCheck, UserPlus, UserRound,
 } from 'lucide-react';
 import { api, fieldUrls, type CitizenProfile, type MyReport } from '../lib/api';
 import { setCitizen, useCitizen } from '../lib/citizen';
+import { setSession } from '../lib/auth';
 import { useLiveData } from '../lib/live';
 import { PRIORITY_META, timeAgo } from '../lib/format';
 import { downloadReceipt } from '../lib/pdf';
@@ -18,14 +19,13 @@ const STATUS_COLOR: Record<MyReport['status'], string> = {
   received: '#9c9c9c', under_review: '#338ced', confirmed: '#0aac23', not_confirmed: '#f18a59', inconclusive: '#d28e05',
 };
 
-export function MyReportsView({ onReport, onOpen }: { onReport: () => void; onOpen: (aoiId: string) => void }) {
+export function MyReportsView({ onReport, onOpen }: { onReport: () => void; onOpen?: (aoiId: string) => void }) {
   const citizen = useCitizen();
   if (!citizen) return <CitizenAuthCard />;
   return <MyReports onReport={onReport} onOpen={onOpen} />;
 }
 
-function MyReports({ onReport, onOpen }: { onReport: () => void; onOpen: (aoiId: string) => void }) {
-  const citizen = useCitizen()!;
+function MyReports({ onReport, onOpen }: { onReport: () => void; onOpen?: (aoiId: string) => void }) {
   const { data, error } = useLiveData<CitizenProfile>(() => api.citizenMe(), ['verification', 'report', 'alert'], 60000);
   if (error && !data) {
     return (
@@ -47,7 +47,6 @@ function MyReports({ onReport, onOpen }: { onReport: () => void; onOpen: (aoiId:
         </div>
         <div className="flex gap-2">
           <button className="btn-primary" onClick={onReport}><Camera size={14} /> Report a sighting</button>
-          <button className="btn-secondary" onClick={() => setCitizen(null)} title={`Signed in until ${new Date(citizen.expiresAt).toLocaleDateString()}`}><LogOut size={14} /> Sign out</button>
         </div>
       </div>
 
@@ -84,7 +83,7 @@ function MyReports({ onReport, onOpen }: { onReport: () => void; onOpen: (aoiId:
   );
 }
 
-function ReportCard({ r, name, onOpen }: { r: MyReport; name: string; onOpen: (aoiId: string) => void }) {
+function ReportCard({ r, name, onOpen }: { r: MyReport; name: string; onOpen?: (aoiId: string) => void }) {
   const [busy, setBusy] = useState(false);
   return (
     <article className="glass p-4 space-y-3">
@@ -121,7 +120,7 @@ function ReportCard({ r, name, onOpen }: { r: MyReport; name: string; onOpen: (a
         <div className="rounded-lg border border-white/10 bg-black/25 p-2.5 text-xs space-y-1">
           <div className="flex items-center gap-1.5 text-white/60"><Satellite size={12} /> Satellite alerts near your spot</div>
           {r.relatedAlerts.map((a) => (
-            <button key={a.id} className="flex w-full items-center gap-2 text-left hover:text-emerald-300" onClick={() => a.aoi_id && onOpen(a.aoi_id)}>
+            <button key={a.id} className={`flex w-full items-center gap-2 text-left ${onOpen ? 'hover:text-emerald-300' : 'cursor-default'}`} disabled={!onOpen} onClick={() => a.aoi_id && onOpen?.(a.aoi_id)}>
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: PRIORITY_META[a.severity as keyof typeof PRIORITY_META]?.color ?? '#9c9c9c' }} />
               <span className="truncate">{a.title}</span><span className="ml-auto text-white/35">{timeAgo(a.createdAt)}</span>
             </button>
@@ -144,6 +143,7 @@ export function CitizenAuthCard({ compact, onDone }: { compact?: boolean; onDone
     e.preventDefault(); setBusy(true); setError(null);
     try {
       const s = mode === 'register' ? await api.citizenRegister(name, login, password) : await api.citizenLogin(login, password);
+      setSession(null); // citizen and officer never share a device session
       setCitizen(s);
       onDone?.();
     } catch (err) { setError((err as Error).message); } finally { setBusy(false); }

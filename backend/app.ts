@@ -404,7 +404,7 @@ export function createApp(deps: AppDeps) {
         featured: f ? {
           aoi_id: f.aoi_id, name: f.name, state: f.state ?? null, coords: f.coords, priority: f.lastPriority ?? 'pending',
           lostHa: (f.lastLostSqKm ?? 0) * 100, drivers: f.lastDrivers ?? [], confidence: f.lastConfidence ?? null,
-          confirmation: f.lastConfirmation ?? null, scannedAt: f.lastScanAt,
+          confirmation: f.lastConfirmation ?? null, scannedAt: f.lastScanAt, tileKm: DEFAULT_AOI_SIZE_KM,
         } : null,
       });
     } catch (err) {
@@ -683,11 +683,17 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  app.get('/api/reports', async (_req, res) => {
+  app.get('/api/reports', async (req, res) => {
     try {
       const [reports, verifications] = await Promise.all([deps.store.listReports(), deps.store.listVerifications()]);
       const byId = new Map(verifications.map((v) => [v.targetId, v]));
-      res.json(reports.map((r) => (byId.has(r.id) ? { ...r, verification: byId.get(r.id) } : r)));
+      // Public list: who filed a report (name, account id) is for officers only
+      const officer = roleOf(auth, req) === 'officer';
+      res.json(reports.map((r) => {
+        const { reporter, userId, ...rest } = r;
+        const out = officer ? r : rest;
+        return byId.has(r.id) ? { ...out, verification: byId.get(r.id) } : out;
+      }));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }

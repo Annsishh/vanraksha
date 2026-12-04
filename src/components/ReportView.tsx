@@ -20,7 +20,8 @@ const CATEGORIES = [
 
 type Loc = { lat: number; lng: number; source: 'exif' | 'device' | 'map' };
 
-export function ReportView({ onMyReports }: { onMyReports?: () => void } = {}) {
+/** `showRecent`: list everyone's recent reports (officer app). The citizen portal hides it — citizens see only their own. */
+export function ReportView({ onMyReports, showRecent = true }: { onMyReports?: () => void; showRecent?: boolean } = {}) {
   const citizen = useCitizen();
   const [receiptBusy, setReceiptBusy] = useState(false);
   const [category, setCategory] = useState('logging');
@@ -32,7 +33,7 @@ export function ReportView({ onMyReports }: { onMyReports?: () => void } = {}) {
   const [status, setStatus] = useState<{ kind: 'idle' | 'sending' | 'ok' | 'error'; msg?: string; report?: CitizenReport }>({ kind: 'idle' });
   const [recent, setRecent] = useState<CitizenReport[]>([]);
 
-  useEffect(() => { api.reports().then(setRecent).catch(() => {}); }, [status.kind]);
+  useEffect(() => { if (showRecent) api.reports().then(setRecent).catch(() => {}); }, [status.kind, showRecent]);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const onPhoto = async (file: File | null) => {
@@ -122,7 +123,7 @@ export function ReportView({ onMyReports }: { onMyReports?: () => void } = {}) {
       <div className="lg:col-span-3 space-y-4">
         <MapView you={you} height={420} selected={loc} onPick={(lat, lng) => setLoc({ lat, lng, source: 'map' })} initialZoom={5}
           points={recent.map((r) => ({ id: r.id, lat: r.coords.lat, lng: r.coords.lng, radius: 6, color: '#efefef', label: `${r.category} · ${new Date(r.createdAt).toLocaleDateString()}` }))} />
-        <Card title={`Recent reports · ${recent.length}`}>
+        {showRecent ? <Card title={`Recent reports · ${recent.length}`}>
           {recent.length ? (
             <ul className="grid sm:grid-cols-2 gap-3">
               {recent.slice(0, 8).map((r) => (
@@ -137,7 +138,9 @@ export function ReportView({ onMyReports }: { onMyReports?: () => void } = {}) {
               ))}
             </ul>
           ) : <p className="text-sm text-white/55">No reports yet.</p>}
-        </Card>
+        </Card> : (
+          <p className="text-xs text-white/55 px-1">Tap the map to mark the exact spot, or use your phone's location. Your name and number are never shown publicly.</p>
+        )}
       </div>
     </div>
   );

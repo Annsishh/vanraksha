@@ -36,8 +36,8 @@ export function StartScreen({ onStart }: { onStart: () => void }) {
   return (
     <div className="min-h-dvh max-w-xl mx-auto px-5 py-10 flex flex-col">
       <div className="flex-1">
-        <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 grid place-items-center"><Leaf size={28} className="text-emerald-400" /></div>
-        <h1 className="text-3xl font-bold tracking-tight mt-5">CanopyWatch Field</h1>
+        <div className="h-14 w-14 rounded-2xl bg-[#0d2418] ring-1 ring-emerald-400/25 grid place-items-center"><Leaf size={28} className="text-emerald-400" /></div>
+        <h1 className="text-3xl font-bold tracking-tight mt-5">VanRakshak Field</h1>
         <p className="text-white/60 mt-2 text-[15px] leading-relaxed">
           Forest-loss alerts from satellite scans and the control room, straight to your phone. Navigate to the spot and record what you find, even without signal.
         </p>

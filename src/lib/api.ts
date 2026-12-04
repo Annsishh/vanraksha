@@ -31,7 +31,7 @@ export interface LiveStats {
   alerts7d: number; lostHa: number; co2Tonnes: number; atRisk: number; precision: number | null; verified: number;
   featured: null | {
     aoi_id: string; name: string; state: string | null; coords: { lat: number; lng: number }; priority: string;
-    lostHa: number; drivers: string[]; confidence: number | null; confirmation: string | null; scannedAt?: string;
+    lostHa: number; drivers: string[]; confidence: number | null; confirmation: string | null; scannedAt?: string; tileKm?: number;
   };
 }
 

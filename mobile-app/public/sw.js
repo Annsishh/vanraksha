@@ -1,4 +1,4 @@
-// CanopyWatch Field — service worker.
+// VanRakshak Field — service worker.
 //
 // Goal: the app opens with no signal. Strategy for the app's own files is
 // network-first (always fresh when online) with a cache fallback (offline),
