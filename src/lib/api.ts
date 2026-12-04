@@ -8,7 +8,21 @@ import type { DashboardSeries, MetricsSummary } from '../../backend/analysis/ins
 import type { HotspotFeed, Hotspot } from '../../backend/sources/hotspots';
 import type { TopicLag } from '../../backend/distributed/kafka_wrapper';
 import type { Verification } from '../../backend/store';
+import type { RangerSummary, QueueItem } from '../../backend/ranger';
+import type { MyReport, TimelineStep } from '../../backend/citizen';
+import type { EvidenceRecord, AlertAck } from '../../backend/store';
+import type { EvidenceStatus } from '../../backend/evidence';
 import { authHeader } from './auth';
+import { citizenHeader, type CitizenSession } from './citizen';
+
+export type { RangerSummary, QueueItem, MyReport, TimelineStep, EvidenceRecord, AlertAck, EvidenceStatus };
+
+export interface CitizenProfile {
+  user: { id: string; name: string; login: string; createdAt: string };
+  reports: MyReport[];
+  stats: { total: number; confirmed: number; underReview: number; checked: number; linkedToWatch: number };
+}
+export type EvidenceCheck = EvidenceRecord & { status: EvidenceStatus; currentHash: string | null };
 
 export type { AccuracySummary, DashboardSeries, MetricsSummary, HotspotFeed, Hotspot, TopicLag, Verification };
 
@@ -58,7 +72,7 @@ export interface AlertLanguages {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...authHeader() } });
+  const res = await fetch(path, { ...init, headers: { ...(init?.headers ?? {}), ...authHeader(), ...citizenHeader() } });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) throw new Error(data?.error ?? `${res.status} ${res.statusText}`);
@@ -119,4 +133,17 @@ export const api = {
     request<Verification>(`/api/reports/${id}/verify`, json({ verdict, note, by })),
   login: (pin: string) => request<{ role: string; token: string; expiresAt: string; open?: boolean }>('/api/auth/login', json({ pin })),
   me: () => request<{ role: 'officer' | 'citizen'; open: boolean }>('/api/auth/me'),
+
+  citizenRegister: (name: string, login: string, password: string) => request<CitizenSession>('/api/citizen/register', json({ name, login, password })),
+  citizenLogin: (login: string, password: string) => request<CitizenSession>('/api/citizen/login', json({ login, password })),
+  citizenMe: () => request<CitizenProfile>('/api/citizen/me'),
+
+  issueEvidence: (kind: 'area' | 'report', id: string) => request<EvidenceRecord>('/api/evidence', json({ kind, id })),
+  checkEvidence: (ref: string) => request<EvidenceCheck>(`/api/evidence/${encodeURIComponent(ref)}`),
+
+  ranger: () => request<RangerSummary>('/api/ranger'),
+  ackAlert: (id: string, by?: string) => request<AlertAck>(`/api/alerts/${id}/ack`, json({ by })),
 };
+
+/** Addresses a phone can reach this server on (PUBLIC_URL first, then Wi-Fi). */
+export const fieldUrls = () => api.fieldStatus().then((s) => s.urls);

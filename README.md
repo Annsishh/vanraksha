@@ -67,6 +67,10 @@ A crew can clear a hectare in two days and leave. Comparing with last year alone
 The app also has:
 - a **dashboard**, updated live over Server-Sent Events: KPIs with trends, tracked loss over 30/60/90 days, alerts per day by severity, causes, confidence trend, a live activity feed, an alert map and totals by state;
 - a **System tab**: median and p95 scan time, time per pipeline stage, throughput, Kafka consumer lag per topic, shared-cache hit rates and Redis status;
+- a **Ranger desk** (officers): every open alert, most urgent first, with "On my way", directions and field verdicts; overdue timers, median response time, a map of where to go, citizen reports to check and team activity;
+- **Telegram that rangers can answer**: every alert carries ✅ Confirmed / ❌ False alarm / ❔ Unsure / 🚶 On my way buttons and a map pin. Presses are recorded and pushed live to the dashboards. The bot also answers `/status`, `/alerts`, `/today` and `/scan lat, lng`, posts new citizen reports, and **escalates** urgent alerts nobody answers within 30 min (senior group + voice call);
+- **citizen accounts ("My reports")**: sign up with a mobile number or email, file reports, follow each one (received → sent to officers → checked in the field → outcome) and download a receipt;
+- **officer-grade PDF reports**: summary box, annotated imagery (scale bar, north arrow, corner coordinates), the Acts and sections that may apply, sign-off blocks and an **evidence-integrity seal**: a SHA-256 fingerprint registered in Redis, with a QR code that opens `/#/evidence/<ref>` to prove the printout is genuine;
 - **live forest-fire hotspots** (NOAA-20 VIIRS, last 24 h) on the Scan page, with cropland fires filtered out by land cover;
 - a **PDF report** for each area;
 - **citizen reports**: geotagged photo upload, with GPS read from the photo, linked to nearby watched areas.
@@ -167,6 +171,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `ALERT_VOICE_TO` (+ Twilio keys, `TWILIO_VOICE_FROM`) | Voice-call alerts | No calls |
 | `ALERT_LANGUAGE` (`en` / `hi` / `kn`) | Alert language | English |
 | `PUBLIC_URL` | "Report:" link in alerts | No link in alerts |
+| `TELEGRAM_ESCALATION_CHAT_ID` | Senior officers' group for escalations | Escalations go to the rangers' group |
 | `OFFICER_PIN`, `AUTH_SECRET` | Officer sign-in: deleting, uploading boundaries, verifying alerts | Open mode: anyone can do these (a warning is logged) |
 
 `/api/health` and the header of the app show which of these are active. See `.env.example` for the tuning options (`RESCAN_INTERVAL_HOURS`, `ALERT_GROWTH_PCT`, `MIN_PATCH_SQKM`, `CARBON_TC_PER_HA`, `KAFKA_TOPIC_PREFIX`).
@@ -194,6 +199,9 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `GET /api/accuracy` | Precision, recall, F1, weekly precision, pending checks |
 | `GET /api/dashboard/series?days=30` · `GET /api/stats` | Dashboard time series; headline live stats |
 | `GET /api/system` · `GET /api/hotspots` | Pipeline metrics, Kafka lag, cache; live VIIRS hotspots |
+| `GET /api/ranger` · `POST /api/alerts/:id/ack` `{by}` | Ranger desk (officer); "on my way" |
+| `POST /api/citizen/register` `{name, login, password}` · `POST /api/citizen/login` · `GET /api/citizen/me` | Citizen accounts (token in `X-Citizen-Token`) and their reports |
+| `POST /api/evidence` `{kind: area\|report, id}` · `GET /api/evidence/:ref` | Register a PDF's fingerprint; check one (genuine / superseded / altered) |
 
 ---
 
@@ -205,6 +213,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 - **Tile size.** The YOLO model works best on about 1.28 km tiles, so each watched point covers about 1.6 km².
 - **Estimates.** CO₂ uses local biomass where available (otherwise the India average) and assumes all lost pixels were forest, so treat it as an upper bound. Flood risk is an indicative heuristic, not a hydrological model.
 - **Production gaps.**
-  - Officer sign-in is a single shared PIN, not per-user accounts.
+  - Officer sign-in is a single shared PIN, not per-user accounts (officers type their name for the record).
+  - The Telegram bot uses long polling, so run it on one server only (or set `TELEGRAM_BOT_POLL=false` on the others).
   - Redis is the store, so enable AOF persistence.
   - Kafka runs with one replica.

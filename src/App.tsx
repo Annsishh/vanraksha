@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Landing } from './pages/Landing';
 import { AppShell } from './pages/AppShell';
 import { parseRoute } from './lib/route';
+import { EvidencePage } from './pages/EvidencePage';
 
 export default function App() {
   const [hash, setHash] = useState(window.location.hash);
@@ -18,5 +19,6 @@ export default function App() {
   };
 
   const route = parseRoute(hash);
+  if (route.page === 'evidence') return <EvidencePage refId={route.ref} navigate={navigate} />;
   return route.page === 'app' ? <AppShell tab={route.tab} aoi={route.aoi} region={route.region} navigate={navigate} /> : <Landing navigate={navigate} />;
 }

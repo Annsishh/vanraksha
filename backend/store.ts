@@ -22,6 +22,10 @@ import type { BBox } from './data_fetcher/sentinel_fetcher';
 //   region:<id>:tiles (hash index→JSON) tile results; region:<id>:images (hash) thumbnails
 //   region:<id>:promoted                counter of tiles sent to a full scan
 //   boundary:<id> + set boundaries      leases, approved diversions, no-go zones
+//   verifications (hash id→JSON)        field verdicts on alerts / reports
+//   acks, escalations (hash alertId→JSON)  ranger "on my way" / unanswered-alert escalations
+//   users (hash id→JSON) + users:login (hash login→id)   citizen accounts
+//   evidence (hash ref→JSON)            fingerprints of issued PDF reports
 // ---------------------------------------------------------------------------
 
 export interface WatchEntry {
@@ -116,6 +120,46 @@ export interface CitizenReport {
   nearbyAois: string[];
   locationSource: 'exif' | 'device' | 'map';
   verification?: Verification;
+  /** Citizen account that filed it (signed-in reporters see it under "My reports"). */
+  userId?: string;
+}
+
+/** A ranger has seen an alert and is heading to the spot ("On my way"). */
+export interface AlertAck {
+  alertId: string;
+  by: string;
+  via: 'telegram' | 'web' | 'phone';
+  at: string;
+}
+
+/** Nobody responded to an urgent alert in time, so it was escalated (voice call / senior group). */
+export interface AlertEscalation {
+  alertId: string;
+  at: string;
+  /** Channels that delivered the escalation. */
+  delivered: string[];
+}
+
+/** A citizen account. The password is stored only as a salted scrypt hash. */
+export interface CitizenUser {
+  id: string;
+  name: string;
+  /** Normalised phone number (10 digits) or lower-case email. */
+  login: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+/** A registered fingerprint of a report, so a printed PDF can be checked later. */
+export interface EvidenceRecord {
+  ref: string;
+  kind: 'area' | 'report';
+  targetId: string;
+  /** SHA-256 (hex) over the canonical facts + image hashes. */
+  hash: string;
+  issuedAt: string;
+  /** The facts that were hashed (small, human-readable). */
+  facts: Record<string, unknown>;
 }
 
 /** Pushed to every open browser over Server-Sent Events (via Redis pub/sub between servers). */
@@ -125,7 +169,9 @@ export type LiveEvent =
   | { type: 'watch'; aoi_id: string; at: string }
   | { type: 'region'; regionId: string; index: number; status: string; at: string }
   | { type: 'report'; id: string; at: string }
-  | { type: 'verification'; targetId: string; verdict: string; at: string };
+  | { type: 'verification'; targetId: string; verdict: string; at: string }
+  | { type: 'ack'; alertId: string; by: string; at: string }
+  | { type: 'escalation'; alertId: string; at: string };
 
 /** One finished (or failed) scan, for the System page. */
 export interface ScanMetric {
@@ -172,6 +218,22 @@ export interface Store {
   // ── field verification ──
   saveVerification(v: Verification): Promise<void>;
   listVerifications(): Promise<Verification[]>;
+
+  // ── ranger response ──
+  saveAck(a: AlertAck): Promise<void>;
+  listAcks(): Promise<AlertAck[]>;
+  saveEscalation(e: AlertEscalation): Promise<void>;
+  listEscalations(): Promise<AlertEscalation[]>;
+
+  // ── citizen accounts ──
+  /** False when the login is already taken. */
+  createUser(u: CitizenUser): Promise<boolean>;
+  getUser(id: string): Promise<CitizenUser | null>;
+  findUserByLogin(login: string): Promise<CitizenUser | null>;
+
+  // ── evidence registry ──
+  saveEvidence(e: EvidenceRecord): Promise<void>;
+  getEvidence(ref: string): Promise<EvidenceRecord | null>;
 
   setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void>;
   getAreaHistory(aoi_id: string): Promise<AreaRecord | null>;
@@ -254,6 +316,10 @@ export class MemoryStore implements Store {
   metrics: ScanMetric[] = [];
   counters: Record<string, number> = {};
   verifications = new Map<string, Verification>();
+  acks = new Map<string, AlertAck>();
+  escalations = new Map<string, AlertEscalation>();
+  users = new Map<string, CitizenUser>();
+  evidence = new Map<string, EvidenceRecord>();
   private listeners = new Set<(e: LiveEvent) => void>();
   constructor(private now: () => number = Date.now) {}
 
@@ -270,6 +336,19 @@ export class MemoryStore implements Store {
     this.emit({ type: 'verification', targetId: v.targetId, verdict: v.verdict, at: v.at });
   }
   async listVerifications() { return [...this.verifications.values()]; }
+  async saveAck(a: AlertAck) { this.acks.set(a.alertId, a); this.emit({ type: 'ack', alertId: a.alertId, by: a.by, at: a.at }); }
+  async listAcks() { return [...this.acks.values()]; }
+  async saveEscalation(e: AlertEscalation) { this.escalations.set(e.alertId, e); this.emit({ type: 'escalation', alertId: e.alertId, at: e.at }); }
+  async listEscalations() { return [...this.escalations.values()]; }
+  async createUser(u: CitizenUser) {
+    if ([...this.users.values()].some((x) => x.login === u.login)) return false;
+    this.users.set(u.id, u);
+    return true;
+  }
+  async getUser(id: string) { return this.users.get(id) ?? null; }
+  async findUserByLogin(login: string) { return [...this.users.values()].find((u) => u.login === login) ?? null; }
+  async saveEvidence(e: EvidenceRecord) { this.evidence.set(e.ref, e); }
+  async getEvidence(ref: string) { return this.evidence.get(ref) ?? null; }
 
   async setAreaHistory(id: string, data: AreaRecord) {
     this.areas.set(id, data);

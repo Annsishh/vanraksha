@@ -183,8 +183,12 @@ describe('channels', () => {
     expect(JSON.parse(String(form.get('media')))).toHaveLength(2);
     expect(form.get('chat_id')).toBe('42');
 
+    // Real alerts are followed by a map pin carrying the action buttons
+    expect((post.mock.calls[1] as any[])[0]).toBe('https://api.telegram.org/botT/sendLocation');
+
+    post.mockClear();
     await tg.send(event, {});
-    expect((post.mock.calls[1] as any[])[0]).toBe('https://api.telegram.org/botT/sendMessage');
+    expect((post.mock.calls[0] as any[])[0]).toBe('https://api.telegram.org/botT/sendMessage');
   });
 
   it('Telegram reports API errors instead of throwing', async () => {

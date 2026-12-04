@@ -20,8 +20,10 @@ export function VerdictTag({ v }: { v: Verification }) {
 }
 
 /** Officer marks an alert (or a citizen report) as confirmed / false alarm after a field visit. */
-export function VerifyActions({ id, kind, verification, onDone, compact }: {
+export function VerifyActions({ id, kind, verification, onDone, compact, by }: {
   id: string; kind: 'alert' | 'report'; verification?: Verification; onDone?: (v: Verification) => void; compact?: boolean;
+  /** Who is recording the verdict (shown on the Ranger desk and in the PDF). */
+  by?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +34,7 @@ export function VerifyActions({ id, kind, verification, onDone, compact }: {
   const send = async (verdict: Verification['verdict']) => {
     setBusy(true); setError(null);
     try {
-      const v = kind === 'alert' ? await api.verifyAlert(id, verdict, note || undefined) : await api.verifyReport(id, verdict, note || undefined);
+      const v = kind === 'alert' ? await api.verifyAlert(id, verdict, note || undefined, by) : await api.verifyReport(id, verdict, note || undefined, by);
       onDone?.(v);
       setOpen(false);
     } catch (e) {

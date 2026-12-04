@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { AlertEvent } from '../store';
 import { channelLanguage, localize, voiceScript, STRINGS, type Lang } from './i18n';
+import { actionKeyboard } from './telegram_ui';
 
 // ---------------------------------------------------------------------------
 // Delivery channels. Each reports whether it is configured; unconfigured
@@ -86,6 +87,8 @@ export class TelegramChannel implements Channel {
     this.lang = channelLanguage('telegram', env);
   }
   get enabled() { return !!(this.token && this.chatId); }
+  /** Bot token + group chat, for the bot that receives button presses and commands. */
+  get credentials() { return this.enabled ? { token: this.token!, chatId: this.chatId! } : null; }
 
   async send(e: AlertEvent, images: AlertImages, opts: SendOptions = {}): Promise<DeliveryResult> {
     if (!this.enabled) {
@@ -111,6 +114,15 @@ export class TelegramChannel implements Channel {
         await this.post(`${api}/sendMediaGroup`, form, { timeout: 30000 });
       } else {
         await this.post(`${api}/sendMessage`, { chat_id: this.chatId, text: caption, parse_mode: 'HTML' }, { timeout: 15000 });
+      }
+      // A map pin the ranger can tap for navigation, carrying the action buttons
+      // (✅ / ❌ / ❔ / 🚶). Test alerts aren't stored, so they get no buttons.
+      // A failure here never fails the alert itself.
+      if (!e.test) {
+        await this.post(`${api}/sendLocation`, {
+          chat_id: this.chatId, latitude: e.coords.lat, longitude: e.coords.lng,
+          reply_markup: { inline_keyboard: actionKeyboard({ kind: 'alert', id: e.id, coords: e.coords, aoi_id: e.aoi_id || undefined }) },
+        }, { timeout: 15000 }).catch((err: any) => console.warn(`[Alerts][telegram] action buttons not sent: ${err?.response?.data?.description ?? err?.message}`));
       }
       return { channel: this.name, ok: true };
     } catch (err: any) {

@@ -8,6 +8,7 @@ import {
   ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, scanEvent,
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
   type LiveEvent, type ScanMetric, type Verification,
+  type AlertAck, type AlertEscalation, type CitizenUser, type EvidenceRecord,
 } from '../store';
 
 /** Pub/sub channel that fans live events out to every API server (each relays them to its browsers). */
@@ -81,6 +82,53 @@ export class RedisWatcherState implements Store {
 
   async listVerifications(): Promise<Verification[]> {
     return Object.values(await this.client.hgetall('verifications')).map((r) => JSON.parse(r));
+  }
+
+  // ── Ranger response ───────────────────────────────────────────────────────
+  async saveAck(a: AlertAck): Promise<void> {
+    await this.client.hset('acks', a.alertId, JSON.stringify(a));
+    await this.publishLive({ type: 'ack', alertId: a.alertId, by: a.by, at: a.at });
+  }
+
+  async listAcks(): Promise<AlertAck[]> {
+    return Object.values(await this.client.hgetall('acks')).map((r) => JSON.parse(r));
+  }
+
+  async saveEscalation(e: AlertEscalation): Promise<void> {
+    await this.client.hset('escalations', e.alertId, JSON.stringify(e));
+    await this.publishLive({ type: 'escalation', alertId: e.alertId, at: e.at });
+  }
+
+  async listEscalations(): Promise<AlertEscalation[]> {
+    return Object.values(await this.client.hgetall('escalations')).map((r) => JSON.parse(r));
+  }
+
+  // ── Citizen accounts: users (id → JSON) + users:login (login → id) ────────
+  async createUser(u: CitizenUser): Promise<boolean> {
+    // HSETNX on the login index makes registration race-free
+    if (!(await this.client.hsetnx('users:login', u.login, u.id))) return false;
+    await this.client.hset('users', u.id, JSON.stringify(u));
+    return true;
+  }
+
+  async getUser(id: string): Promise<CitizenUser | null> {
+    const raw = await this.client.hget('users', id);
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  async findUserByLogin(login: string): Promise<CitizenUser | null> {
+    const id = await this.client.hget('users:login', login);
+    return id ? this.getUser(id) : null;
+  }
+
+  // ── Evidence registry ─────────────────────────────────────────────────────
+  async saveEvidence(e: EvidenceRecord): Promise<void> {
+    await this.client.hset('evidence', e.ref, JSON.stringify(e));
+  }
+
+  async getEvidence(ref: string): Promise<EvidenceRecord | null> {
+    const raw = await this.client.hget('evidence', ref);
+    return raw ? JSON.parse(raw) : null;
   }
 
   async ping() {

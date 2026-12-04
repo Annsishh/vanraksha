@@ -15,7 +15,13 @@ import { planRegion, regionProgress, validateBounds, tileAoiId, REGION_TILE_KM, 
 import { parseLang, previewAll, LANGUAGES, LANGUAGE_NAMES, type Lang } from './alerts/i18n';
 import type { DeliveryResult } from './alerts/channels';
 import { parseBoundaryFile, parseGeoJson, ringsBBox, USER_KINDS, type Boundary, type BoundaryKind } from './legal/boundaries';
-import { authConfig, issueToken, pinMatches, requireOfficer, roleOf, LoginLimiter, type AuthConfig } from './auth';
+import {
+  authConfig, issueToken, pinMatches, requireOfficer, roleOf, LoginLimiter, type AuthConfig,
+  issueCitizenToken, citizenOf, passwordMatches, normalizeLogin, maskLogin,
+} from './auth';
+import { validateRegistration, makeUser, reportProgress, citizenStats } from './citizen';
+import { areaFacts, reportFacts, buildEvidence, checkEvidence, EVIDENCE_REF } from './evidence';
+import { rangerSummary } from './ranger';
 import { computeAccuracy, isModelAlert } from './analysis/accuracy';
 import { dashboardSeries, summarizeMetrics } from './analysis/insights';
 import type { HotspotFeed } from './sources/hotspots';
@@ -45,7 +51,23 @@ export interface AppDeps {
   system?: () => Promise<Record<string, unknown>>;
   /** Live forest-fire hotspots (NASA FIRMS + land cover). */
   hotspots?: () => Promise<HotspotFeed>;
+  /** Called after a citizen report is saved (e.g. post it to the rangers' Telegram group). Must not throw. */
+  onReport?: (report: CitizenReport, photo: Buffer | null, reporterName?: string) => void;
 }
+
+/** Saves a watch as queued, writes its "queued" status and publishes the scan job. */
+export async function queueWatch(deps: Pick<AppDeps, 'store' | 'producer'>, watch: WatchEntry, now: Date) {
+  await deps.store.saveWatch(markQueued(watch, now));
+  await deps.store.setAreaHistory(watch.aoi_id, {
+    aoi_id: watch.aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name,
+    status: 'queued', updatedAt: now.toISOString(),
+  });
+  await deps.producer.send({
+    aoi_id: watch.aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, jobId: newJobId(watch.aoi_id),
+  });
+}
+
+export const newAoiId = () => `aoi_${Math.random().toString(36).slice(2, 11)}`;
 
 /** Heartbeat on open Server-Sent Event streams (keeps proxies from closing them). */
 export const SSE_HEARTBEAT_MS = 20000;
@@ -82,7 +104,7 @@ export function parseCoords(raw: unknown): Coords | null {
 const VERDICTS: Verification['verdict'][] = ['confirmed', 'false_alarm', 'unsure'];
 const PRIORITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, pending: 0 };
 
-const defaultId = () => `aoi_${Math.random().toString(36).slice(2, 11)}`;
+const defaultId = () => newAoiId();
 const cleanText = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Builds the API routes (no Vite, no listen) so they can be tested in isolation. */
@@ -104,16 +126,8 @@ export function createApp(deps: AppDeps) {
     fileFilter: (_req, file, cb) => cb(null, PHOTO_TYPES.includes(file.mimetype)),
   });
 
-  const queue = async (watch: WatchEntry) => {
-    await deps.store.saveWatch(markQueued(watch, now()));
-    await deps.store.setAreaHistory(watch.aoi_id, {
-      aoi_id: watch.aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name,
-      status: 'queued', updatedAt: now().toISOString(),
-    });
-    await deps.producer.send({
-      aoi_id: watch.aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, jobId: newJobId(watch.aoi_id),
-    });
-  };
+  const citizenLimiter = new LoginLimiter();
+  const queue = (watch: WatchEntry) => queueWatch(deps, watch, now());
 
   // Submit an area: registers it on the watchlist and queues the first scan
   app.post('/api/monitor', async (req, res) => {
@@ -645,18 +659,24 @@ export function createApp(deps: AppDeps) {
         return;
       }
 
+      // Signed-in citizens get the report in "My reports"; anonymous reports still work
+      const userId = citizenOf(auth, req);
+      const user = userId ? await deps.store.getUser(userId) : null;
+      const reporter = user?.name ?? cleanText(req.body?.reporter, 60);
       const report: CitizenReport = {
         id: `rpt_${Math.random().toString(36).slice(2, 11)}`,
         coords,
         category,
         note: cleanText(req.body?.note, 1000),
-        ...(cleanText(req.body?.reporter, 60) ? { reporter: cleanText(req.body?.reporter, 60) } : {}),
+        ...(reporter ? { reporter } : {}),
+        ...(user ? { userId: user.id } : {}),
         photoMime: photo ? req.file!.mimetype : null,
         createdAt: now().toISOString(),
         nearbyAois: await deps.store.watchesNear(coords, REPORT_LINK_KM),
         locationSource,
       };
       await deps.store.saveReport(report, photo);
+      try { deps.onReport?.(report, photo, user?.name); } catch { /* notification is best-effort */ }
       res.json(report);
     } catch (err) {
       res.status(503).json({ error: `Could not save report: ${(err as Error).message}` });
@@ -681,6 +701,137 @@ export function createApp(deps: AppDeps) {
         return;
       }
       res.type(photo.mime).set('Cache-Control', 'public, max-age=86400').send(photo.data);
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  // ── Citizen accounts ("My reports") ───────────────────────────────────────
+  const citizenSession = (user: { id: string; name: string; login: string }) => ({
+    ...issueCitizenToken(auth, user.id, now().getTime()),
+    user: { id: user.id, name: user.name, login: maskLogin(user.login) },
+  });
+
+  app.post('/api/citizen/register', async (req, res) => {
+    const key = `reg:${req.ip ?? 'unknown'}`;
+    if (citizenLimiter.blocked(key)) { res.status(429).json({ error: 'Too many attempts — wait a minute' }); return; }
+    const v = validateRegistration(req.body);
+    if ('error' in v) { citizenLimiter.fail(key); res.status(400).json({ error: v.error }); return; }
+    try {
+      const user = makeUser(v, now());
+      if (!(await deps.store.createUser(user))) {
+        citizenLimiter.fail(key);
+        res.status(409).json({ error: 'An account with this number/email already exists — sign in instead' });
+        return;
+      }
+      res.json(citizenSession(user));
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/citizen/login', async (req, res) => {
+    const key = `login:${req.ip ?? 'unknown'}`;
+    if (citizenLimiter.blocked(key)) { res.status(429).json({ error: 'Too many attempts — wait a minute' }); return; }
+    try {
+      const login = normalizeLogin(req.body?.login);
+      const user = login ? await deps.store.findUserByLogin(login) : null;
+      if (!user || !passwordMatches(user.passwordHash, req.body?.password)) {
+        citizenLimiter.fail(key);
+        res.status(401).json({ error: 'Wrong mobile number/email or password' });
+        return;
+      }
+      citizenLimiter.reset(key);
+      res.json(citizenSession(user));
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  /** The signed-in citizen's profile and every report they filed, with progress. */
+  app.get('/api/citizen/me', async (req, res) => {
+    const userId = citizenOf(auth, req);
+    if (!userId) { res.status(401).json({ error: 'Sign in to see your reports' }); return; }
+    try {
+      const user = await deps.store.getUser(userId);
+      if (!user) { res.status(401).json({ error: 'Account not found — please sign in again' }); return; }
+      const [reports, verifications, alerts, watches] = await Promise.all([
+        deps.store.listReports(), deps.store.listVerifications(), deps.store.listAlerts(), deps.store.listWatches(),
+      ]);
+      const vBy = new Map(verifications.map((v) => [v.targetId, v]));
+      const names = new Map(watches.map((w) => [w.aoi_id, w.name]));
+      const mine = reports.filter((r) => r.userId === userId).map((r) => reportProgress(r, vBy.get(r.id), alerts, names));
+      res.json({ user: { id: user.id, name: user.name, login: maskLogin(user.login), createdAt: user.createdAt }, reports: mine, stats: citizenStats(mine) });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  // ── Evidence registry (fingerprint + QR on every PDF) ──────────────────────
+  const currentFacts = async (kind: 'area' | 'report', id: string) => {
+    if (kind === 'area') {
+      const rec = await deps.store.getAreaHistory(id);
+      return rec && rec.status === 'done' ? areaFacts(rec) : null;
+    }
+    const report = (await deps.store.listReports()).find((r) => r.id === id);
+    if (!report) return null;
+    const photo = report.photoMime ? await deps.store.getReportPhoto(id) : null;
+    return reportFacts(report, photo?.data ?? null);
+  };
+
+  app.post('/api/evidence', async (req, res) => {
+    const kind = req.body?.kind;
+    const id = cleanText(req.body?.id, 64);
+    if ((kind !== 'area' && kind !== 'report') || !id) { res.status(400).json({ error: 'kind must be "area" or "report", with an id' }); return; }
+    try {
+      const facts = await currentFacts(kind, id);
+      if (!facts) { res.status(404).json({ error: kind === 'area' ? 'No finished scan for this area' : 'Report not found' }); return; }
+      const e = buildEvidence(kind, id, facts, now());
+      // Same facts on the same day → same reference; keep the first issue time
+      const existing = await deps.store.getEvidence(e.ref);
+      if (existing && existing.hash === e.hash) { res.json(existing); return; }
+      await deps.store.saveEvidence(e);
+      res.json(e);
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/evidence/:ref', async (req, res) => {
+    const ref = req.params.ref.toUpperCase();
+    if (!EVIDENCE_REF.test(ref)) { res.status(400).json({ error: 'Reference looks like CW-20261204-1A2B3C4D' }); return; }
+    try {
+      const e = await deps.store.getEvidence(ref);
+      if (!e) { res.status(404).json({ error: 'No report was issued with this reference' }); return; }
+      const check = checkEvidence(e, await currentFacts(e.kind, e.targetId));
+      res.json({ ...e, ...check });
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  // ── Ranger response desk ──────────────────────────────────────────────────
+  app.get('/api/ranger', officer, async (_req, res) => {
+    try {
+      const [alerts, acks, escalations, verifications, reports] = await Promise.all([
+        deps.store.listAlerts(), deps.store.listAcks(), deps.store.listEscalations(), deps.store.listVerifications(), deps.store.listReports(),
+      ]);
+      res.json(rangerSummary({ alerts, acks, escalations, verifications, reports, now: now() }));
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
+  /** "On my way" from the web or phone — stops the escalation timer. */
+  app.post('/api/alerts/:id/ack', officer, async (req, res) => {
+    try {
+      const alert = (await deps.store.listAlerts()).find((a) => a.id === req.params.id);
+      if (!alert) { res.status(404).json({ error: 'Not found' }); return; }
+      const existing = (await deps.store.listAcks()).find((a) => a.alertId === alert.id);
+      if (existing) { res.json(existing); return; }
+      const ack = { alertId: alert.id, by: cleanText(req.body?.by, 60) || 'Officer', via: req.body?.via === 'phone' ? 'phone' as const : 'web' as const, at: now().toISOString() };
+      await deps.store.saveAck(ack);
+      res.json(ack);
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }

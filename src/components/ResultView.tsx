@@ -4,16 +4,41 @@ import {
   Gauge, Activity, Filter, Timer, CheckCircle2, MinusCircle,
 } from 'lucide-react';
 import type { AreaRecord, ScanSummary } from '../lib/api';
-import { api } from '../lib/api';
+import { api, fieldUrls } from '../lib/api';
 import type { DriverType } from '../../backend/analysis/drivers';
 import {
   CLASS_META, CLASS_ORDER, DRIVER_META, PRIORITY_META, TREND_META, fmtCoords, fmtHa, fmtPct, fmtTonnes, mapsLink,
 } from '../lib/format';
-import { downloadReport } from '../lib/pdf';
+import { buildOfficialReport, downloadReport, reportFileName } from '../lib/pdf';
 import { BeforeAfter, SatTile } from './SatTile';
 import { Card, PriorityBadge, ScoreGauge, Stat } from './ui';
 import { NdviChart, TrendArea } from './charts';
 import { LegalCard, RadarCard, RecentCard, VerdictBadge } from './AdvancedChecks';
+
+/**
+ * Officer-grade PDF: registers a SHA-256 fingerprint (+ QR to check it) and
+ * includes the latest field verdict on this area's alerts. Falls back to the
+ * plain offline report if anything fails.
+ */
+function PdfButton({ record }: { record: AreaRecord }) {
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const alerts = await api.alerts().catch(() => []);
+      const verification = alerts.find((a) => a.aoi_id === record.aoi_id && a.verification)?.verification ?? null;
+      const doc = await buildOfficialReport(record, { issue: api.issueEvidence, verification, fieldUrls });
+      doc.save(reportFileName(record));
+    } catch {
+      downloadReport(record);
+    } finally { setBusy(false); }
+  };
+  return (
+    <button onClick={go} disabled={busy} className="btn-primary" title="Evidence report with legal provisions, sign-off block and a tamper-check QR code">
+      <Download size={14} className={busy ? 'animate-pulse' : ''} /> {busy ? 'Preparing…' : 'PDF report'}
+    </button>
+  );
+}
 
 const DRIVER_ICON: Record<DriverType, React.ComponentType<{ size?: number; className?: string }>> = {
   mining: Pickaxe, industrial: Factory, fire: Flame, logging: Axe, flooding: Droplets, regrowth: Sprout,
@@ -62,7 +87,7 @@ export function ResultView({ record, onRescan, busy, onManageBoundaries }: {
                 <ExternalLink size={14} /> Google Maps
               </a>
             )}
-            <button onClick={() => downloadReport(r)} className="btn-primary"><Download size={14} /> PDF report</button>
+            <PdfButton record={r} />
           </div>
         </div>
         {r.priorityReasons?.length ? (

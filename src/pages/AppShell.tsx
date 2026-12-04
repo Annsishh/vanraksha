@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Bell, Camera, Crosshair, Eye, Gavel, Grid3x3, LayoutDashboard, Search, Server, X } from 'lucide-react';
+import { ArrowLeft, Bell, Camera, Crosshair, Eye, Gavel, Grid3x3, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
 import { api, type AlertEvent, type Health } from '../lib/api';
 import { useScanJob } from '../lib/useScanJob';
 import { useLiveConnected, useLiveEvent } from '../lib/live';
@@ -13,6 +13,8 @@ import { RegionView } from '../components/RegionView';
 import { BoundaryView } from '../components/BoundaryView';
 import { SystemView } from '../components/SystemView';
 import { AccuracyView } from '../components/AccuracyView';
+import { RangerView } from '../components/RangerView';
+import { MyReportsView, CitizenButton } from '../components/MyReportsView';
 import { OfficerButton } from '../components/Verify';
 import { LiveBadge } from '../components/ui';
 import { Logo } from './Logo';
@@ -24,11 +26,13 @@ const TABS: { id: Tab; label: string; icon: React.ComponentType<{ size?: number 
   { id: 'region', label: 'Region', icon: Grid3x3 },
   { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'ranger', label: 'Rangers', icon: Shield },
   { id: 'accuracy', label: 'Accuracy', icon: Crosshair },
   { id: 'system', label: 'System', icon: Server },
   { id: 'boundaries', label: 'Boundaries', icon: Gavel },
   { id: 'report', label: 'Report', icon: Camera },
 ];
+// "My reports" (#/app/me) opens from the citizen chip in the header, keeping the nav on one line
 
 const FEATURE_LABEL: Record<string, string> = {
   roboflow: 'YOLO', isroBhuvan: 'ISRO Bhuvan', wdpa: 'WDPA', sentinel1: 'Sentinel-1', firms: 'NASA FIRMS', telegram: 'Telegram', whatsapp: 'WhatsApp', sms: 'SMS', voice: 'Voice call',
@@ -93,12 +97,13 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
           <div className="ml-auto flex items-center gap-3 shrink-0">
             <span className="hidden xl:inline"><LiveBadge connected={connected} /></span>
             {health && (
-              <span className="hidden lg:flex items-center gap-1.5 text-[11px] text-white/55 whitespace-nowrap"
+              <span className="hidden 2xl:flex items-center gap-1.5 text-[11px] text-white/55 whitespace-nowrap"
                 title={`Redis ${health.redis ? 'on' : 'off'} · Kafka ${kafkaUp ? 'on' : 'off'}${off.length ? ` · off: ${off.join(', ')}` : ''}`}>
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: health.redis && kafkaUp ? '#0aac23' : '#dc3c3d' }} />
                 {services.filter(Boolean).length}/{services.length} services
               </span>
             )}
+            <CitizenButton onOpen={() => navigate('#/app/me')} />
             <OfficerButton mode={health?.auth} />
           </div>
         </div>
@@ -114,7 +119,9 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
             {tab === 'dashboard' && <DashboardView onOpen={open} />}
             {tab === 'accuracy' && <AccuracyView onOpen={open} />}
             {tab === 'system' && <SystemView />}
-            {tab === 'report' && <ReportView />}
+            {tab === 'report' && <ReportView onMyReports={() => navigate('#/app/me')} />}
+            {tab === 'ranger' && <RangerView onOpen={open} authMode={health?.auth} />}
+            {tab === 'me' && <MyReportsView onReport={() => navigate('#/app/report')} onOpen={open} />}
           </motion.div>
         </AnimatePresence>
       </main>

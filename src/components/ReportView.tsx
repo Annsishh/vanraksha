@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import exifr from 'exifr';
-import { Camera, MapPin, Send, CheckCircle2 } from 'lucide-react';
-import { api, type CitizenReport } from '../lib/api';
+import { Camera, MapPin, Send, CheckCircle2, Download, UserRound } from 'lucide-react';
+import { useCitizen } from '../lib/citizen';
+import { downloadReceipt } from '../lib/pdf';
+import { api, fieldUrls, type CitizenReport } from '../lib/api';
 import { MapView } from './MapView';
 import { LocateButton } from './LocateButton';
 import type { Fix } from '../lib/geolocate';
@@ -18,7 +20,9 @@ const CATEGORIES = [
 
 type Loc = { lat: number; lng: number; source: 'exif' | 'device' | 'map' };
 
-export function ReportView() {
+export function ReportView({ onMyReports }: { onMyReports?: () => void } = {}) {
+  const citizen = useCitizen();
+  const [receiptBusy, setReceiptBusy] = useState(false);
   const [category, setCategory] = useState('logging');
   const [note, setNote] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
@@ -65,7 +69,13 @@ export function ReportView() {
     <div className="grid lg:grid-cols-5 gap-6">
       <Card className="lg:col-span-2" title="Report a sighting" icon={<Camera size={16} />}>
         <div className="space-y-4">
-          <p className="text-sm text-white/65">Seen trees being cut, a new quarry or a fire? Send a photo. Reports near a watched area are attached to it for officials to verify.</p>
+          <p className="text-sm text-white/65">Seen trees being cut, a new quarry or a fire? Send a photo. It goes straight to the rangers' channel; reports near a watched area are attached to it for officials to verify.</p>
+          <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-xs">
+            <UserRound size={14} className={citizen ? 'text-emerald-400' : 'text-white/45'} />
+            {citizen
+              ? <span className="text-white/70">Filing as <b className="text-white">{citizen.user.name}</b> — you can follow it under <button className="text-emerald-300 underline" onClick={onMyReports}>My reports</button>.</span>
+              : <span className="text-white/55">Filing anonymously. <button className="text-emerald-300 underline" onClick={onMyReports}>Sign in</button> to track what happens to your report and get a receipt.</span>}
+          </div>
           <label className="block space-y-1.5">
             <span className="text-[11px] uppercase tracking-wider text-white/50">What did you see?</span>
             <select value={category} onChange={(e) => setCategory(e.target.value)} className="input">
@@ -92,8 +102,19 @@ export function ReportView() {
             <button onClick={submit} disabled={status.kind === 'sending'} className="btn-primary flex-1 justify-center"><Send size={14} /> {status.kind === 'sending' ? 'Sending…' : 'Submit report'}</button>
           </div>
           {status.kind === 'ok' && (
-            <p className="text-sm text-emerald-300 flex gap-2"><CheckCircle2 size={16} className="shrink-0" />
-              Report saved{status.report?.nearbyAois.length ? ` and linked to ${status.report.nearbyAois.length} watched area(s)` : ''}. Thank you.</p>
+            <div className="space-y-2">
+              <p className="text-sm text-emerald-300 flex gap-2"><CheckCircle2 size={16} className="shrink-0" />
+                Report saved{status.report?.nearbyAois.length ? ` and linked to ${status.report.nearbyAois.length} watched area(s)` : ''}. Thank you.</p>
+              {status.report && (
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn-secondary py-1.5 text-xs" disabled={receiptBusy} onClick={async () => {
+                    setReceiptBusy(true);
+                    try { await downloadReceipt(status.report!, { issue: api.issueEvidence, reporterName: citizen?.user.name ?? null, fieldUrls }); } finally { setReceiptBusy(false); }
+                  }}><Download size={13} /> {receiptBusy ? 'Preparing…' : 'Download receipt'}</button>
+                  {citizen && <button className="btn-ghost border border-white/10" onClick={onMyReports}>Track it in My reports</button>}
+                </div>
+              )}
+            </div>
           )}
           {status.kind === 'error' && <p className="text-sm text-red-300">{status.msg}</p>}
         </div>

@@ -22,3 +22,10 @@ export function regionSize(b: Bounds, tileKm = TILE_KM) {
 
 export const toLeaflet = (b: { minLat: number; minLng: number; maxLat: number; maxLng: number }): [[number, number], [number, number]] =>
   [[b.minLat, b.minLng], [b.maxLat, b.maxLng]];
+
+/** Bounds that frame every point, padded so a single point isn't zoomed to street level. */
+export function pointsBounds(points: { lat: number; lng: number }[], padDeg = 0.25): [[number, number], [number, number]] | null {
+  if (!points.length) return null;
+  const lats = points.map((p) => p.lat), lngs = points.map((p) => p.lng);
+  return [[Math.min(...lats) - padDeg, Math.min(...lngs) - padDeg], [Math.max(...lats) + padDeg, Math.max(...lngs) + padDeg]];
+}

@@ -28,7 +28,10 @@ import { getBiomassCarbon } from './backend/sources/biomass';
 import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { onScanComplete } from './backend/alerts/evaluate';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
-import { defaultChannels } from './backend/alerts/channels';
+import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
+import { TelegramBot } from './backend/alerts/telegram_bot';
+import { escalationSweep } from './backend/alerts/escalation';
+import { queueWatch, newAoiId } from './backend/app';
 import { rescanSweep, fireSweep, startScheduler } from './backend/scheduler';
 import { authConfig } from './backend/auth';
 import { mountFieldAppStatic, mountFieldAppFallback, devAllowedHosts } from './backend/field_app';
@@ -140,7 +143,22 @@ async function startServer() {
     await store.incrCounter('alert_events').catch(() => {});
   });
 
+  // Two-way Telegram bot: buttons under alerts (verify / on my way), commands, citizen reports
+  const tgCreds = channels.find((c): c is TelegramChannel => c instanceof TelegramChannel)?.credentials ?? null;
+  const escalationChat = process.env.TELEGRAM_ESCALATION_CHAT_ID?.trim() || null;
+  const bot = tgCreds ? new TelegramBot({
+    ...tgCreds, escalationChatId: escalationChat, store,
+    startScan: async (coords, name) => {
+      const aoi_id = newAoiId();
+      await queueWatch({ store, producer }, { aoi_id, userId: 'telegram', name, coords, createdAt: new Date().toISOString() }, new Date());
+      return { aoi_id };
+    },
+  }) : null;
+  if (bot && process.env.TELEGRAM_BOT_POLL !== 'false') bot.start();
+  const voice = channels.find((c) => c.name === 'voice') ?? null;
+
   startScheduler({
+    escalate: () => escalationSweep({ store, notify: bot ? (a, min) => bot.sendEscalation(a, min) : undefined, voice }),
     rescan: () => rescanSweep({ store, enqueue: (job) => producer.send(job) }),
     fires: () => fireSweep({
       store,
@@ -181,6 +199,9 @@ async function startServer() {
     eventsTopic: EVENTS_TOPIC,
     auth,
     hotspots,
+    onReport: (report, photo, reporterName) => {
+      if (bot && process.env.TELEGRAM_REPORTS !== 'false') void bot.sendReport(report, photo, reporterName);
+    },
     alerts: {
       languages: () => Object.fromEntries(channels.filter((c) => c.enabled).map((c) => [c.name, c.lang ?? 'en'])),
       sendTest: (lang) => sendTestAlert(channels, lang),

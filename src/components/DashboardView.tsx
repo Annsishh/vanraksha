@@ -209,13 +209,15 @@ const EVENT_TEXT: Record<LiveEvent['type'], (e: any) => string> = {
   region: (e) => `Region ${e.regionId} tile ${e.index} → ${e.status}`,
   report: (e) => `New citizen report ${e.id}`,
   verification: (e) => `Field check: ${e.targetId} → ${e.verdict.replace('_', ' ')}`,
+  ack: (e) => `${e.by} is on the way · ${e.alertId}`,
+  escalation: (e) => `Escalated — no response · ${e.alertId}`,
 };
-const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a59', scan: '#338ced', verification: '#0aac23', report: '#efefef', region: '#9887ef' };
+const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a59', scan: '#338ced', verification: '#0aac23', report: '#efefef', region: '#9887ef', ack: '#fbb315', escalation: '#dc3c3d' };
 
 /** Rolling feed of everything happening across the system, straight off the event stream. */
 function ActivityFeed({ onOpen, seed }: { onOpen: (id: string) => void; seed: LiveEvent[] }) {
   const [events, setEvents] = useState<LiveEvent[]>(seed);
-  useLiveEvent(['scan', 'alert', 'watch', 'region', 'report', 'verification'], (e) => {
+  useLiveEvent(['scan', 'alert', 'watch', 'region', 'report', 'verification', 'ack', 'escalation'], (e) => {
     // Collapse consecutive progress events for the same scan into one line
     setEvents((prev) => {
       const head = prev[0];
