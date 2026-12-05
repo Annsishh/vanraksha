@@ -23,6 +23,7 @@ import { validateRegistration, makeUser, reportProgress, citizenStats } from './
 import { areaFacts, reportFacts, buildEvidence, checkEvidence, EVIDENCE_REF } from './evidence';
 import { rangerSummary } from './ranger';
 import { computeAccuracy, isModelAlert } from './analysis/accuracy';
+import { isFieldPhoto, MAX_PHOTO_CHARS } from './field_photo';
 import { dashboardSeries, summarizeMetrics } from './analysis/insights';
 import type { HotspotFeed } from './sources/hotspots';
 import type { LiveEvent, ScanSummary, Verification } from './store';
@@ -113,6 +114,13 @@ const defaultId = () => newAoiId();
 const cleanText = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Builds the API routes (no Vite, no listen) so they can be tested in isolation. */
+/** A ranger's field photo can show people and evidence: officers only on the public lists. */
+function shareVerification(v: Verification, officer: boolean): Verification {
+  if (officer || !v.photo) return v;
+  const { photo, ...rest } = v;
+  return rest;
+}
+
 export function createApp(deps: AppDeps) {
   const app = express();
   const now = () => deps.now?.() ?? new Date();
@@ -217,10 +225,11 @@ export function createApp(deps: AppDeps) {
   });
 
   // ── Alerts & dashboard ─────────────────────────────────────────────────────
-  app.get('/api/alerts', async (_req, res) => {
+  app.get('/api/alerts', async (req, res) => {
     try {
       const [alerts, verifications] = await Promise.all([deps.store.listAlerts(100), deps.store.listVerifications()]);
-      const byId = new Map(verifications.map((v) => [v.targetId, v]));
+      const officer = roleOf(auth, req, clock()) === 'officer';
+      const byId = new Map(verifications.map((v) => [v.targetId, shareVerification(v, officer)]));
       res.json(alerts.map((a) => (byId.has(a.id) ? { ...a, verification: byId.get(a.id) } : a)));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
@@ -480,6 +489,12 @@ export function createApp(deps: AppDeps) {
     const location = rawLoc == null ? null : parseCoords(rawLoc);
     if (rawLoc != null && !location) { res.status(400).json({ error: `location: ${COORDS_ERROR}` }); return; }
     const acc = Number(req.body?.accuracyM);
+    const photo = req.body?.photo;
+    if (photo != null && !isFieldPhoto(photo)) {
+      const tooBig = typeof photo === 'string' && photo.length > MAX_PHOTO_CHARS;
+      res.status(tooBig ? 413 : 400).json({ error: tooBig ? `photo must be under ${MAX_PHOTO_CHARS} base64 characters (~12 KB JPEG)` : 'photo must be a base64 JPEG' });
+      return;
+    }
     try {
       const target = kind === 'alert'
         ? (await deps.store.listAlerts()).find((a) => a.id === req.params.id)
@@ -495,6 +510,7 @@ export function createApp(deps: AppDeps) {
           distanceM: Math.round(distanceKm(location, target.coords) * 1000),
           ...(Number.isFinite(acc) && acc >= 0 ? { accuracyM: Math.round(acc) } : {}),
         } : {}),
+        ...(photo ? { photo } : {}),
       };
       await deps.store.saveVerification(v);
       res.json(v);
@@ -698,9 +714,9 @@ export function createApp(deps: AppDeps) {
   app.get('/api/reports', async (req, res) => {
     try {
       const [reports, verifications] = await Promise.all([deps.store.listReports(), deps.store.listVerifications()]);
-      const byId = new Map(verifications.map((v) => [v.targetId, v]));
-      // Public list: who filed a report (name, account id) is for officers only
+      // Public list: who filed a report (name, account id) and field photos are for officers only
       const officer = roleOf(auth, req, clock()) === 'officer';
+      const byId = new Map(verifications.map((v) => [v.targetId, shareVerification(v, officer)]));
       res.json(reports.map((r) => {
         const { reporter, userId, ...rest } = r;
         const out = officer ? r : rest;

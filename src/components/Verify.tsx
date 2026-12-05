@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, HelpCircle, KeyRound, LogOut, ShieldCheck, XCircle } from 'lucide-react';
 import { api, type Verification } from '../lib/api';
 import { setSession, useSession } from '../lib/auth';
@@ -19,7 +20,36 @@ export function VerdictTag({ v }: { v: Verification }) {
       <Icon size={12} />{m.label}
       {/* Checked on the ground with no network and passed on by QR (airplane mode) */}
       {v.relay && <span className="font-normal text-white/55"> · relayed via {v.relay.from} · intact</span>}
+      {v.photo && <FieldPhoto b64={v.photo} />}
     </span>
+  );
+}
+
+/**
+ * The ranger's photo from the spot: a small thumbnail; click opens it over the page.
+ * The overlay goes to <body> (a portal): the glassy cards' backdrop-filter would
+ * otherwise trap a position:fixed overlay inside the card.
+ */
+function FieldPhoto({ b64 }: { b64: string }) {
+  const [big, setBig] = useState(false);
+  const src = `data:image/jpeg;base64,${b64}`;
+  return (
+    <>
+      <button type="button" className="ml-1 align-middle" title="Photo from the spot (click to enlarge)"
+        onClick={(e) => { e.stopPropagation(); setBig(true); }}>
+        <img src={src} alt="Photo from the spot" className="inline-block h-5 w-5 rounded object-cover" />
+      </button>
+      {big && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-label="Photo from the spot"
+          onClick={() => setBig(false)}>
+          <figure className="space-y-2 text-center">
+            <img src={src} alt="Photo from the spot, enlarged" className="mx-auto w-80 max-w-full rounded-lg" />
+            <figcaption className="text-xs text-white/70">Photo from the spot · click anywhere to close</figcaption>
+          </figure>
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 

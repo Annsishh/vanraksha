@@ -2,6 +2,8 @@ import { canonicalJson } from '../../../backend/canonical';
 import { sha256Hex } from '../../../backend/sha256';
 import { base64ToBytes, bytesToBase64Url, utf8Decode, utf8Encode } from '../../../backend/b64';
 import type { AlertEvent } from '../../../backend/store';
+import { isFieldPhoto } from '../../../backend/field_photo';
+export { MAX_PHOTO_CHARS } from '../../../backend/field_photo';
 
 // ---------------------------------------------------------------------------
 // Airplane-mode transfer: alerts and field checks travel phone-to-phone with
@@ -39,7 +41,11 @@ export interface Envelope<P = unknown> {
 /** The alert facts a phone with no signal needs to find the spot and check it. */
 export type TransferAlert = Pick<AlertEvent, 'id' | 'aoi_id' | 'type' | 'severity' | 'title' | 'message' | 'coords' | 'name' | 'createdAt'>
   & Partial<Pick<AlertEvent, 'params' | 'simulation' | 'dispatch'>>;
-export interface AlertPayload { alert: TransferAlert; }
+export interface AlertPayload {
+  alert: TransferAlert;
+  /** Small before/after satellite thumbnails (base64 JPEG), so the receiving phone has them offline. */
+  images?: { before?: string; after?: string };
+}
 
 export interface CheckPayload {
   alertId: string;
@@ -51,11 +57,17 @@ export interface CheckPayload {
   accuracyM?: number;
   /** When the check was made on the ground. */
   at: string;
+  /** One small photo from the spot (base64 JPEG, ≤ MAX_PHOTO_CHARS). */
+  photo?: string;
 }
 
-export function alertPayload(a: AlertEvent): AlertPayload {
+export function alertPayload(a: AlertEvent, images?: { before?: string | null; after?: string | null }): AlertPayload {
   const { id, aoi_id, type, severity, title, message, coords, name, createdAt, params, simulation, dispatch } = a;
-  return { alert: { id, aoi_id, type, severity, title, message, coords, name, createdAt, ...(params ? { params } : {}), ...(simulation ? { simulation } : {}), ...(dispatch ? { dispatch } : {}) } };
+  const thumbs = Object.fromEntries((['before', 'after'] as const).filter((k) => isFieldPhoto(images?.[k])).map((k) => [k, images![k] as string]));
+  return {
+    alert: { id, aoi_id, type, severity, title, message, coords, name, createdAt, ...(params ? { params } : {}), ...(simulation ? { simulation } : {}), ...(dispatch ? { dispatch } : {}) },
+    ...(Object.keys(thumbs).length ? { images: thumbs } : {}),
+  };
 }
 
 export function checkPayload(c: CheckPayload): CheckPayload {
@@ -64,6 +76,7 @@ export function checkPayload(c: CheckPayload): CheckPayload {
   if (c.by) out.by = c.by.slice(0, 60);
   if (Number.isFinite(c.lat) && Number.isFinite(c.lng)) { out.lat = c.lat; out.lng = c.lng; }
   if (Number.isFinite(c.accuracyM)) out.accuracyM = Math.round(c.accuracyM!);
+  if (isFieldPhoto(c.photo)) out.photo = c.photo; // too big or not a JPEG: sent without it
   return out;
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowUp, CheckCircle2, Copy, ExternalLink, HelpCircle, Map as MapIcon, MapPin, Plane, QrCode, RadioTower, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Camera, CheckCircle2, Copy, ExternalLink, HelpCircle, Map as MapIcon, MapPin, Plane, QrCode, RadioTower, Send, XCircle } from 'lucide-react';
 import { ago, SEVERITY_COLOR, TYPE_LABEL, type FieldAlert } from '../lib/alerts';
 import { bearingDeg, compassPoint, distanceM, formatCoords, formatDistance, mapsLinks, relativeBearing } from '../lib/geo';
 import type { FieldState } from '../lib/useField';
@@ -9,9 +9,10 @@ import type { AlertImages } from '../lib/api';
 import type { Verdict } from '../lib/outbox';
 import type { Envelope } from '../lib/transfer';
 import { alertEnvelope, checkEnvelope, deviceLabel, NAME_KEY } from '../lib/relay';
-import { QrPass } from './QrPass';
+import { QrPass, type QrExtra } from './QrPass';
+import { CHECK_PHOTO_CHARS, shrinkToJpeg, THUMB_CHARS, THUMB_PX } from '../lib/image';
 
-type Passing = { env: Envelope; title: string; subtitle?: string };
+type Passing = { env: Envelope; title: string; subtitle?: string; extra?: QrExtra };
 
 interface Props {
   alert: FieldAlert; field: FieldState; fix: Fix | null; gpsError: string | null; heading: number | null;
@@ -22,6 +23,24 @@ export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, n
   const color = SEVERITY_COLOR[a.severity] ?? '#9c9c9c';
   /** Airplane-mode transfer: the packet being shown as an animated QR code. */
   const [passing, setPassing] = useState<Passing | null>(null);
+  /**
+   * The alert as a packet: the text alone first (a few frames, under a second a loop);
+   * small before/after thumbnails on request (about 40 frames).
+   */
+  const passAlert = () => setPassing({
+    env: alertEnvelope(a, deviceLabel()), title: 'Pass on this alert', subtitle: a.title,
+    extra: {
+      label: 'Add the satellite pictures (slower)',
+      make: async () => {
+        const imgs = await Promise.race([field.getImages(a.id), new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
+        if (!imgs?.before && !imgs?.after) return 'This phone has no satellite pictures for this alert.';
+        const shrink = (s?: string | null) => (s ? shrinkToJpeg(s, THUMB_PX, THUMB_CHARS).catch(() => null) : Promise.resolve(null));
+        const [before, after] = await Promise.all([shrink(imgs.before), shrink(imgs.after)]);
+        if (!before && !after) return 'Could not make the pictures small enough.';
+        return { envelope: alertEnvelope(a, deviceLabel(), new Date(), { before, after }), subtitle: `${a.title} · with satellite pictures` };
+      },
+    },
+  });
   return (
     <div className="space-y-4 pb-6">
       <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-white/60 -ml-1 py-1"><ArrowLeft size={16} />All alerts</button>
@@ -39,7 +58,7 @@ export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, n
             </blockquote>
           : <p className="text-sm text-white/70 leading-relaxed">{a.message}</p>}
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <button className="btn-outline py-1.5 px-3 text-xs" onClick={() => setPassing({ env: alertEnvelope(a, deviceLabel()), title: 'Pass on this alert', subtitle: a.title })}>
+          <button className="btn-outline py-1.5 px-3 text-xs" onClick={passAlert}>
             <QrCode size={14} />Pass on (QR) — no signal needed
           </button>
           {field.via.has(a.id) && <span className="chip"><Plane size={11} />via airplane transfer</span>}
@@ -49,7 +68,7 @@ export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, n
       <Navigator alert={a} fix={fix} gpsError={gpsError} heading={heading} />
       <SatelliteImages alert={a} field={field} />
       <FieldCheck alert={a} field={field} fix={fix} needSignIn={needSignIn} onSignIn={onSignIn} onPass={setPassing} />
-      {passing && <QrPass envelope={passing.env} title={passing.title} subtitle={passing.subtitle} onClose={() => setPassing(null)} />}
+      {passing && <QrPass envelope={passing.env} title={passing.title} subtitle={passing.subtitle} extra={passing.extra} onClose={() => setPassing(null)} />}
     </div>
   );
 }
@@ -156,6 +175,9 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [editing, setEditing] = useState(false);
+  /** One small photo from the spot (base64 JPEG), shrunk on the phone so it also fits a QR pass. */
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [photoMsg, setPhotoMsg] = useState<string | null>(null);
   const waiting = field.pending.find((p) => p.alertId === a.id);
   /** Checks other phones passed to this one by QR, not uploaded yet. */
   const relayed = field.relays.filter((r) => r.envelope.payload.alertId === a.id);
@@ -170,6 +192,7 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
           Checked {ago(v.at)}{v.by ? ` by ${v.by}` : ''}{v.distanceM != null ? ` · ${formatDistance(v.distanceM)} from the spot` : ''}
         </p>
         {v.note && <p className="text-sm text-white/75">“{v.note}”</p>}
+        {v.photo && <img src={`data:image/jpeg;base64,${v.photo}`} alt="Photo from the spot" className="mt-1 w-40 rounded-lg" />}
         {v.relay && <p className="text-xs text-white/50 flex items-center gap-1"><Plane size={11} />Relayed by QR from {v.relay.from} · {v.relay.hops} hop{v.relay.hops === 1 ? '' : 's'} · arrived intact</p>}
         <button className="text-xs text-white/50 underline" onClick={() => setEditing(true)}>Update this check</button>
       </section>
@@ -184,6 +207,7 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
       const r = await field.submitCheck({
         alertId: a.id, verdict, note: note.trim() || undefined, by: name.trim() || undefined,
         ...(fix ? { location: { lat: fix.lat, lng: fix.lng }, accuracyM: fix.accuracy } : {}),
+        ...(photo ? { photo } : {}),
       });
       const mine = r?.remaining.find((c) => c.alertId === a.id);
       if (r?.dropped.some((c) => c.alertId === a.id)) setResult({ ok: false, text: `Server rejected it: ${r.dropped.find((c) => c.alertId === a.id)!.lastError}` });
@@ -225,6 +249,29 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
       </div>
       <textarea className="field min-h-20" placeholder="What did you see? (trees cut, machines, people, tracks…)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
       <input className="field" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
+      <div className="space-y-2">
+        <label className="btn-outline w-full py-2 text-sm cursor-pointer">
+          <Camera size={16} />{photo ? 'Retake the photo' : 'Add a photo of the spot (optional)'}
+          <input type="file" accept="image/*" capture="environment" className="hidden" onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (!f) return;
+            setPhotoMsg('Making the photo small…');
+            try {
+              const b64 = await shrinkToJpeg(f, 320, CHECK_PHOTO_CHARS);
+              if (b64) { setPhoto(b64); setPhotoMsg(null); } else setPhotoMsg('Could not make this photo small enough. Try another.');
+            } catch (err) { setPhotoMsg((err as Error).message); }
+          }} />
+        </label>
+        {photo && (
+          <div className="flex items-center gap-3">
+            <img src={`data:image/jpeg;base64,${photo}`} alt="Your photo of the spot" className="h-16 w-16 rounded-lg object-cover" />
+            <p className="text-xs text-white/50 flex-1">{Math.round((photo.length * 3) / 4 / 1024)} KB. Sent with the check, and by QR too.</p>
+            <button className="text-xs text-white/50 underline" onClick={() => setPhoto(null)}>Remove</button>
+          </div>
+        )}
+        {photoMsg && <p className="text-xs text-white/50">{photoMsg}</p>}
+      </div>
       <p className="text-xs text-white/50 flex items-center gap-1.5">
         <MapPin size={12} />
         {fix ? `Your GPS position is attached (±${Math.round(fix.accuracy)} m, ${formatDistance(spotDist!)} from the spot)` : 'No GPS fix — the check is sent without your position'}

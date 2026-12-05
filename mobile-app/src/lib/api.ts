@@ -54,7 +54,7 @@ export const api = {
 /** Sends one queued field check; the outbox decides whether to retry from the result. */
 export async function sendCheck(c: PendingCheck): Promise<SendResult> {
   const res = await fetch(`/api/alerts/${encodeURIComponent(c.alertId)}/verify`, {
-    ...post({ verdict: c.verdict, note: c.note, by: c.by, location: c.location, accuracyM: c.accuracyM }),
+    ...post({ verdict: c.verdict, note: c.note, by: c.by, location: c.location, accuracyM: c.accuracyM, photo: c.photo }),
     headers: { 'Content-Type': 'application/json', ...authHeader() },
     signal: timeout(20000),
   });

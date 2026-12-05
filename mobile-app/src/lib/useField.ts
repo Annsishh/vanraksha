@@ -151,7 +151,7 @@ export function useField(started: boolean) {
     if (r.sent.length) {
       let next = alertsRef.current;
       for (const { envelope: e } of r.sent) {
-        next = applyVerification(next, { targetId: e.payload.alertId, verdict: e.payload.verdict, at: e.payload.at, note: e.payload.note, by: e.payload.by });
+        next = applyVerification(next, { targetId: e.payload.alertId, verdict: e.payload.verdict, at: e.payload.at, note: e.payload.note, by: e.payload.by, photo: e.payload.photo });
       }
       await commit(next);
     }
@@ -165,7 +165,7 @@ export function useField(started: boolean) {
     setFailed(await failedChecks(kv));
     if (r.sent.length) {
       let next = alertsRef.current;
-      for (const c of r.sent) next = applyVerification(next, { targetId: c.alertId, verdict: c.verdict, at: c.createdAt, note: c.note, by: c.by, location: c.location });
+      for (const c of r.sent) next = applyVerification(next, { targetId: c.alertId, verdict: c.verdict, at: c.createdAt, note: c.note, by: c.by, location: c.location, photo: c.photo });
       await commit(next);
     }
     return r;
@@ -182,6 +182,13 @@ export function useField(started: boolean) {
     if (env.kind === 'alert') {
       const a = receivedAlert(env as Envelope<AlertPayload>);
       await commit(mergeAlerts(alertsRef.current, [a]));
+      // Satellite thumbnails that came with the packet: viewable offline at once
+      // (full-size pictures this phone already saved are kept)
+      const imgs = (env as Envelope<AlertPayload>).payload.images;
+      const have = await kv.get<AlertImages>(`img:${a.id}`);
+      if ((imgs?.before || imgs?.after) && !have?.before && !have?.after) {
+        await saveImages(a.id, { before: imgs.before ?? null, after: imgs.after ?? null, beforeLabel: 'Before (by QR)', afterLabel: 'Now (by QR)' });
+      }
       await markViaTransfer(kv, a.id);
       setVia((s) => new Set(s).add(a.id));
       return { ok: true, message: `Alert received from ${env.from}: ${a.title}`, alertId: a.id };
@@ -195,7 +202,7 @@ export function useField(started: boolean) {
       message: `Field check from ${env.from} received — ${online ? 'uploading it to the control room now.' : 'it will be uploaded as soon as this phone has signal.'}`,
       alertId: (env.payload as CheckPayload).alertId,
     };
-  }, [kv, commit, flushRelaysNow]);
+  }, [kv, commit, flushRelaysNow, saveImages]);
 
   const submitCheck = useCallback(async (check: Parameters<typeof enqueueCheck>[1]) => {
     if (!kv) throw new Error('Storage is not ready yet');

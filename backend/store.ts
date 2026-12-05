@@ -213,6 +213,8 @@ export interface Verification {
    * transfer) before a phone with signal uploaded it. Only intact packets are recorded.
    */
   relay?: { from: string; uploadedBy?: string; hops: number; transferId: string; integrity: 'intact'; uploadedAt: string };
+  /** One small photo from the spot (base64 JPEG, ≤ 16 000 chars). */
+  photo?: string;
 }
 
 export const METRICS_LIMIT = 500;

@@ -3,6 +3,7 @@ import type { AppRoute } from './app';
 import { canonicalJson } from './canonical';
 import { sha256 } from './evidence';
 import { distanceKm, type Store, type Verification } from './store';
+import { isFieldPhoto } from './field_photo';
 
 // ---------------------------------------------------------------------------
 // Airplane-mode transfer, server side: POST /api/field/transfer {envelope}.
@@ -78,6 +79,7 @@ export async function acceptTransfer(body: any, deps: { store: Store; now: () =>
       integrity: 'intact',
       uploadedAt: deps.now().toISOString(),
     },
+    ...(isFieldPhoto(p.photo) ? { photo: p.photo } : {}),
   };
   await deps.store.saveVerification(v);
   console.log(`[Transfer] ${env.id}: ${v.verdict} on ${alert.id} relayed from ${v.relay!.from} (${v.relay!.hops} hop(s))`);

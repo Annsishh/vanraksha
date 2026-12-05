@@ -28,8 +28,9 @@ const RELAY_KEY = 'relay';
 const RELAY_FAILED_KEY = 'relay:failed';
 const VIA_KEY = 'viaTransfer';
 
-export function alertEnvelope(a: FieldAlert, from: string, now = new Date()): Envelope<AlertPayload> {
-  return makeEnvelope('alert', alertPayload(a), from, now);
+/** An alert as a packet, with small before/after thumbnails when the phone has them. */
+export function alertEnvelope(a: FieldAlert, from: string, now = new Date(), images?: { before?: string | null; after?: string | null }): Envelope<AlertPayload> {
+  return makeEnvelope('alert', alertPayload(a, images), from, now);
 }
 
 /**
@@ -39,7 +40,7 @@ export function alertEnvelope(a: FieldAlert, from: string, now = new Date()): En
 export function checkEnvelope(c: PendingCheck, from: string): Envelope<CheckPayload> {
   const payload = checkPayload({
     alertId: c.alertId, verdict: c.verdict, note: c.note, by: c.by,
-    lat: c.location?.lat, lng: c.location?.lng, accuracyM: c.accuracyM, at: c.createdAt,
+    lat: c.location?.lat, lng: c.location?.lng, accuracyM: c.accuracyM, at: c.createdAt, photo: c.photo,
   });
   return makeEnvelope('check', payload, from, new Date(c.createdAt), c.clientId);
 }

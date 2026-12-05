@@ -16,6 +16,8 @@ export interface PendingCheck {
   by?: string;
   location?: LatLng;
   accuracyM?: number;
+  /** One small photo from the spot (base64 JPEG). */
+  photo?: string;
   createdAt: string;
   attempts: number;
   lastError?: string;
