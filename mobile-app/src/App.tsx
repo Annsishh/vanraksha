@@ -9,10 +9,18 @@ import { AlertList } from './components/AlertList';
 import { AlertDetail } from './components/AlertDetail';
 import { SignInSheet } from './components/SignInSheet';
 import { QrReceive } from './components/QrReceive';
+import { QR_TRANSFER } from './lib/features';
+import { unpackAlert } from '../../backend/alert_link';
 import { ForestBackdrop } from '../../src/components/ForestBackdrop';
 
 const STARTED_KEY = 'canopywatch.field.started';
 const AUTH_MODE_KEY = 'canopywatch.field.authMode';
+
+/** The alert packed into an SMS link: #a=<base64url>. */
+const linkedAlert = () => {
+  const m = location.hash.match(/^#a=([A-Za-z0-9_-]+)/);
+  return m ? unpackAlert(m[1]) : null;
+};
 
 const routeId = () => {
   const m = location.hash.match(/^#\/alert\/(.+)$/);
@@ -20,7 +28,8 @@ const routeId = () => {
 };
 
 export default function App() {
-  const [started, setStarted] = useState(() => { try { return sessionStorage.getItem(STARTED_KEY) === '1'; } catch { return false; } });
+  // Opening an SMS link starts the shift at once: the ranger wants the spot, not a start screen
+  const [started, setStarted] = useState(() => { try { return !!linkedAlert() || sessionStorage.getItem(STARTED_KEY) === '1'; } catch { return false; } });
   const field = useField(started);
   const [openId, setOpenId] = useState<string | null>(routeId());
   const [auth, setAuth] = useState<{ open: boolean; signedIn: boolean } | null>(null);
@@ -30,6 +39,25 @@ export default function App() {
   const [notice, setNotice] = useState<{ ok: boolean; message: string; alertId?: string } | null>(null);
   const { fix, error: gpsError } = useGeolocation(started);
   const heading = useHeading(started);
+
+  // SMS link (#a=…): add the alert from the link and open it — works with mobile data off
+  useEffect(() => {
+    if (!field.ready) return;
+    const go = () => {
+      const p = linkedAlert();
+      if (!p) return;
+      // also when the app was already open on the start screen
+      try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* ignore */ }
+      setStarted(true);
+      void field.openFromLink(p).then((id) => {
+        history.replaceState(null, '', `#/alert/${encodeURIComponent(id)}`);
+        setOpenId(id);
+      });
+    };
+    go();
+    window.addEventListener('hashchange', go);
+    return () => window.removeEventListener('hashchange', go);
+  }, [field.ready]);
 
   // #/alert/<id> routing (also used by notification taps)
   useEffect(() => {
@@ -79,9 +107,11 @@ export default function App() {
           <StatusLine status={status} lastSync={field.lastSync} />
         </div>
         {field.pending.length + field.relays.length > 0 && <span className="chip border-amber-400/30 text-amber-200">{field.pending.length + field.relays.length} to send</span>}
-        <button className="chip" onClick={() => { setNotice(null); setReceiving(true); }} aria-label="Receive an alert or a check from another phone by QR">
-          <QrCode size={12} className="text-emerald-300" />Receive
-        </button>
+        {QR_TRANSFER && (
+          <button className="chip" onClick={() => { setNotice(null); setReceiving(true); }} aria-label="Receive an alert or a check from another phone by QR">
+            <QrCode size={12} className="text-emerald-300" />Receive
+          </button>
+        )}
         {auth && (
           <button className="chip" onClick={() => (auth.open ? undefined : auth.signedIn ? (setSession(null), loadAuth()) : setSignIn(true))}
             aria-label={auth.signedIn ? 'Officer signed in' : 'Officer sign-in'}>
@@ -94,7 +124,7 @@ export default function App() {
         </button>
       </header>
       {/* Demo switch from the Receive screen: impossible to miss while it is on */}
-      {field.demoCorrupt && (
+      {QR_TRANSFER && field.demoCorrupt && (
         <div className="bg-red-600 text-white text-xs px-4 py-2 flex items-center gap-3" role="status">
           <span className="flex-1">Demo on: checks this phone uploads for others are corrupted on purpose.</span>
           <button className="underline font-semibold shrink-0" onClick={() => field.setDemoCorrupt(false)}>Turn off</button>
@@ -143,7 +173,7 @@ export default function App() {
         {field.syncError && field.online && <span className="block text-amber-300/70">Sync: {field.syncError}</span>}
       </footer>
 
-      {receiving && (
+      {QR_TRANSFER && receiving && (
         <QrReceive onClose={() => setReceiving(false)} demoCorrupt={field.demoCorrupt} onDemoCorrupt={field.setDemoCorrupt}
           onDone={(env, intact) => { setReceiving(false); void field.receivePacket(env, intact).then(setNotice); }} />
       )}

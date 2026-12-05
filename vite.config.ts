@@ -9,6 +9,8 @@ export default defineConfig(({mode}) => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      // Phone app: airplane-mode QR transfer is hidden unless switched on (mobile-app/src/lib/features.ts)
+      __QR_TRANSFER_ENABLED__: JSON.stringify((process.env.QR_TRANSFER_ENABLED ?? env.QR_TRANSFER_ENABLED) === 'true'),
     },
     build: {
       rollupOptions: {

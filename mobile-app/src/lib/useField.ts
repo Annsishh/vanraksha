@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createKV, type KV } from './kv';
-import { mergeAlerts, arrivedIds, applyVerification, type FieldAlert } from './alerts';
+import { mergeAlerts, arrivedIds, applyVerification, TYPE_LABEL, type FieldAlert } from './alerts';
+import type { PackedAlert } from '../../../backend/alert_link';
 import { enqueueCheck, flushOutbox, pendingChecks, failedChecks, type PendingCheck, type FlushResult } from './outbox';
 import { api, sendCheck, sendRelay, type AlertImages } from './api';
 import { demoCorruptOn, deviceLabel, enqueueRelay, failedRelays, flushRelays, markViaTransfer, pendingRelays, receivedAlert, setDemoCorrupt, viaTransferIds, type RelayItem } from './relay';
 import { corruptOneByte, type AlertPayload, type CheckPayload, type Envelope } from './transfer';
 import { deviceKey, markRegistered, signEnvelope } from './device_key';
+import { QR_TRANSFER } from './features';
 import { useFieldStream, useOnline } from './live';
 import { alertRanger } from './notify';
 
@@ -171,7 +173,7 @@ export function useField(started: boolean) {
 
   /** Registers this phone's public key with the server once (needs signal and an officer sign-in). */
   const registerDevice = useCallback(async () => {
-    if (!kv) return;
+    if (!kv || !QR_TRANSFER) return; // keys only sign QR-relayed checks
     try {
       const dk = await deviceKey(kv);
       if (!dk) { setSigning('unavailable'); return; }
@@ -256,6 +258,32 @@ export function useField(started: boolean) {
     return flush();
   }, [kv, flush]);
 
+  /**
+   * An alert opened from the SMS link (#a=…): added from the link itself, so it opens
+   * with no signal (compass, distance, map links). Replaced by the full alert online.
+   */
+  const openFromLink = useCallback(async (p: PackedAlert): Promise<string> => {
+    if (!alertsRef.current.some((a) => a.id === p.i)) {
+      const stub = {
+        id: p.i, aoi_id: '', type: p.t, severity: p.s, name: p.n,
+        title: `${TYPE_LABEL[p.t] ?? 'Forest alert'}${p.n ? ` — ${p.n}` : ''}`,
+        message: 'Opened from the SMS. Full details load when the phone is online.',
+        coords: { lat: p.la, lng: p.lo }, dedupKey: `sms-link:${p.i}`, createdAt: new Date().toISOString(),
+      } as FieldAlert;
+      await commit(mergeAlerts(alertsRef.current, [stub]));
+    }
+    return p.i;
+  }, [commit]);
+
+  // Back online: replace alerts opened from an SMS link with the full alert
+  useEffect(() => {
+    if (!online || !kv) return;
+    const stubs = alertsRef.current.filter((a) => a.dedupKey?.startsWith('sms-link:'));
+    for (const s of stubs) {
+      api.alert(s.id).then((full) => commit(mergeAlerts(alertsRef.current, [full]))).catch(() => { /* not on this server, or still offline */ });
+    }
+  }, [online, kv, alerts.length, commit]);
+
   const markSeen = useCallback((id: string) => {
     setSeen((s) => {
       if (s.has(id)) return s;
@@ -292,7 +320,7 @@ export function useField(started: boolean) {
   return {
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
     connected, online, relays, relayFailed, via, demoCorrupt, signing,
-    refresh, flush, submitCheck, getImages, markSeen, receivePacket, signPacket,
+    refresh, flush, submitCheck, getImages, markSeen, receivePacket, signPacket, openFromLink,
     setDemoCorrupt: (on: boolean) => { setDemoCorrupt(on); setDemoCorruptState(on); },
     dismissBanner: () => setBanner(null),
   };

@@ -380,6 +380,18 @@ export function createApp(deps: AppDeps) {
   });
 
   // Before/after satellite crops for one alert — the phone saves them for offline use
+  /** One alert (with its field check): the phone app fills in an alert it opened from an SMS link. */
+  app.get('/api/alerts/:id', async (req, res) => {
+    try {
+      const alert = (await deps.store.listAlerts()).find((a) => a.id === req.params.id);
+      if (!alert) { res.status(404).json({ error: 'Not found' }); return; }
+      const v = (await deps.store.listVerifications()).find((x) => x.targetId === alert.id);
+      res.json(v ? { ...alert, verification: shareVerification(v, roleOf(auth, req, clock()) === 'officer') } : alert);
+    } catch (err) {
+      res.status(503).json({ error: (err as Error).message });
+    }
+  });
+
   app.get('/api/alerts/:id/images', async (req, res) => {
     try {
       const alert = (await deps.store.listAlerts()).find((a) => a.id === req.params.id);

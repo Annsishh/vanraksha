@@ -10,6 +10,7 @@ import type { Verdict } from '../lib/outbox';
 import type { Envelope } from '../lib/transfer';
 import { alertEnvelope, checkEnvelope, deviceLabel, NAME_KEY } from '../lib/relay';
 import { QrPass, type QrExtra } from './QrPass';
+import { QR_TRANSFER } from '../lib/features';
 import { CHECK_PHOTO_CHARS, shrinkToJpeg, THUMB_CHARS, THUMB_PX } from '../lib/image';
 
 type Passing = { env: Envelope; title: string; subtitle?: string; extra?: QrExtra };
@@ -57,18 +58,20 @@ export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, n
               “{a.dispatch.note}”{a.dispatch.by && <span className="block text-xs text-white/45 mt-1">— {a.dispatch.by}, control room</span>}
             </blockquote>
           : <p className="text-sm text-white/70 leading-relaxed">{a.message}</p>}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <button className="btn-outline py-1.5 px-3 text-xs" onClick={passAlert}>
-            <QrCode size={14} />Pass on (QR) — no signal needed
-          </button>
-          {field.via.has(a.id) && <span className="chip"><Plane size={11} />via airplane transfer</span>}
-        </div>
+        {QR_TRANSFER && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button className="btn-outline py-1.5 px-3 text-xs" onClick={passAlert}>
+              <QrCode size={14} />Pass on (QR) — no signal needed
+            </button>
+            {field.via.has(a.id) && <span className="chip"><Plane size={11} />via airplane transfer</span>}
+          </div>
+        )}
       </section>
 
       <Navigator alert={a} fix={fix} gpsError={gpsError} heading={heading} />
       <SatelliteImages alert={a} field={field} />
       <FieldCheck alert={a} field={field} fix={fix} needSignIn={needSignIn} onSignIn={onSignIn} onPass={setPassing} />
-      {passing && <QrPass envelope={passing.env} title={passing.title} subtitle={passing.subtitle} extra={passing.extra} onClose={() => setPassing(null)} />}
+      {QR_TRANSFER && passing && <QrPass envelope={passing.env} title={passing.title} subtitle={passing.subtitle} extra={passing.extra} onClose={() => setPassing(null)} />}
     </div>
   );
 }
@@ -133,13 +136,13 @@ function SatelliteImages({ alert: a, field }: { alert: FieldAlert; field: FieldS
     setImages(undefined);
     field.getImages(a.id).then((i) => { if (live) setImages(i); });
     return () => { live = false; };
-  }, [a.id]);
+  }, [a.id, field.online]);
 
   if (images === undefined) return <section className="card p-4 text-sm text-white/45">Loading satellite images…</section>;
   if (!images || (!images.before && !images.after)) {
     return (
       <section className="card p-4 text-sm text-white/50">
-        {images === null ? 'Satellite images not saved on this phone (no signal when the alert arrived).' : 'No satellite scan for this spot yet.'}
+        {images === null ? 'Satellite pictures load when online.' : 'No satellite scan for this spot yet.'}
       </section>
     );
   }
@@ -228,19 +231,21 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
       {waiting && (
         <div className="rounded-lg bg-amber-400/10 border border-amber-400/20 px-3 py-2 text-xs text-amber-200 space-y-2">
           <p>A check is saved on this phone and waiting for signal{waiting.lastError ? ` (${waiting.lastError})` : ''}. Submitting again replaces it.</p>
-          <button className="btn-outline w-full py-1.5 text-xs text-white"
-            onClick={async () => onPass({ env: await field.signPacket(checkEnvelope(waiting, deviceLabel())), title: 'Pass this check on', subtitle: 'The phone that reaches signal first uploads it' })}>
-            <QrCode size={14} />Pass this check on (QR) to a phone that may get signal sooner
-          </button>
+          {QR_TRANSFER && (
+            <button className="btn-outline w-full py-1.5 text-xs text-white"
+              onClick={async () => onPass({ env: await field.signPacket(checkEnvelope(waiting, deviceLabel())), title: 'Pass this check on', subtitle: 'The phone that reaches signal first uploads it' })}>
+              <QrCode size={14} />Pass this check on (QR) to a phone that may get signal sooner
+            </button>
+          )}
         </div>
       )}
-      {refused.map((r) => (
+      {QR_TRANSFER && refused.map((r) => (
         <p key={`x-${r.envelope.id}`} className="rounded-lg bg-red-500/10 border border-red-400/30 px-3 py-2 text-xs text-red-100 flex gap-1.5">
           <XCircle size={12} className="shrink-0 mt-0.5" />
           <span>Rejected ✗ — the check from {r.envelope.payload.by ?? r.envelope.from} received by QR was refused: {r.lastError}</span>
         </p>
       ))}
-      {relayed.map((r) => (
+      {QR_TRANSFER && relayed.map((r) => (
         <p key={r.envelope.id} className="rounded-lg bg-sky-400/10 border border-sky-400/20 px-3 py-2 text-xs text-sky-100 flex gap-1.5">
           <Plane size={12} className="shrink-0 mt-0.5" />
           <span>Check from {r.envelope.payload.by ?? r.envelope.from} ({r.envelope.payload.verdict.replace('_', ' ')}) received by QR — uploads as soon as this phone has signal{r.lastError ? ` (${r.lastError})` : ''}.</span>

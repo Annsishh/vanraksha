@@ -82,7 +82,8 @@ Rangers install a phone app (a PWA, so no app store). An officer can send a spot
 - **Live:** the website button publishes a `field_check` alert to Kafka. The notifier deduplicates it in Redis and sends Telegram/SMS if configured. Redis pub/sub then pushes it to every phone over `/api/stream`.
 - **On the phone:** a banner, alarm sound, vibration and a system notification. Each alert shows GPS distance and a compass arrow to the spot, Google Maps / offline map-app links, and the before/after satellite images.
 - **Offline:** the app opens with no signal from its service-worker cache. Alerts and images are kept in IndexedDB. Field checks (verdict, note, GPS position) wait in an outbox and are sent on their own when signal returns. The server stores how far from the spot each check was made.
-- **Airplane mode (no network at all):** any alert, or a field check waiting for signal, can be passed to another phone as an animated QR code (**Pass on (QR)** → **Receive** on the other phone).
+- **SMS opens the alert offline:** with `PUBLIC_URL` set, every SMS carries a link (`/mobile-app/#a=…`) with the alert packed into it. Tapping it with mobile data off opens the alert in the phone app from the phone's cache, with compass, distance and map links. The app must have been opened once with signal. Pictures and full details load when the phone is back online.
+- **Airplane mode (no network at all), hidden unless `QR_TRANSFER_ENABLED=true`:** any alert, or a field check waiting for signal, can be passed to another phone as an animated QR code (**Pass on (QR)** → **Receive** on the other phone).
   - The packet carries a SHA-256 fingerprint of its contents. The phone refuses one that was altered, and the server re-checks it independently.
   - A received check waits on that phone and is uploaded by whichever phone gets signal first (`POST /api/field/transfer`). Replays are rejected.
   - The server also refuses a check that cannot be true:

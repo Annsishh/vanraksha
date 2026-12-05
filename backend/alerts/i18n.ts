@@ -260,11 +260,12 @@ export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?
   const spoken = template && e.params && e.params.where != null
     ? template(e.params)
     : { title: e.title, body: e.message };
+  if (lang === 'hi') return hindiVoiceScript(e, spoken, opts);
   const parts = [
     e.test ? s.voice.testIntro : e.simulation ? s.voice.simIntro : s.voice.intro,
     ...(typeof e.params?.autopilot === 'string' ? [s.voice.autopilot(e.params.autopilot)] : []),
     s.voice.priority(s.severity[e.severity] ?? e.severity),
-    spoken.title + (lang === 'hi' ? '।' : '.'),
+    spoken.title + '.',
     spoken.body,
     ...(e.also?.length ? [`${alsoLine(e, lang)}.`] : []),
     s.voice.location(e.coords.lat.toFixed(4), e.coords.lng.toFixed(4)),
@@ -272,6 +273,39 @@ export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?
   ];
   const script = parts.join(' ').replace(/\s+/g, ' ').trim();
   return script.length > MAX_VOICE_SCRIPT ? script.slice(0, MAX_VOICE_SCRIPT - 1) + '…' : script;
+}
+
+/** "11.0831" → "1, 1, दशमलव, 0, 8, 3, 1": one digit at a time, with pauses, so a ranger can write it down. */
+export function slowNumberHi(v: number, decimals = 4): string {
+  const [int, frac = ''] = Math.abs(v).toFixed(decimals).split('.');
+  return [...(v < 0 ? ['ऋण'] : []), ...int.split(''), 'दशमलव', ...frac.split('')].join(', ');
+}
+
+/**
+ * Hindi call: the place name and the coordinates come early and slowly, and are
+ * said a second time before the end; the description is shortened if needed so
+ * the location is never cut off.
+ */
+function hindiVoiceScript(e: AlertEvent, spoken: { title: string; body: string }, opts: { detailsByMessage?: boolean }): string {
+  const s = STRINGS.hi;
+  const place = typeof e.params?.where === 'string' && e.params.where ? e.params.where : e.name;
+  const where = [
+    ...(place ? [`जगह: ${place}।`] : []),
+    `अक्षांश: ${slowNumberHi(e.coords.lat)}।`,
+    `देशांतर: ${slowNumberHi(e.coords.lng)}।`,
+  ].join(' ');
+  const head = [
+    e.test ? s.voice.testIntro : e.simulation ? s.voice.simIntro : s.voice.intro,
+    ...(typeof e.params?.autopilot === 'string' ? [s.voice.autopilot(e.params.autopilot)] : []),
+    s.voice.priority(s.severity[e.severity] ?? e.severity),
+    `${spoken.title}।`,
+    where,
+  ].join(' ');
+  const tail = [`फिर से सुनिए, ${where}`, opts.detailsByMessage ? s.voice.detailsByMessage : s.voice.detailsOnDashboard].join(' ');
+  let body = [spoken.body, ...(e.also?.length ? [`${alsoLine(e, 'hi')}।`] : [])].join(' ');
+  const room = MAX_VOICE_SCRIPT - head.length - tail.length - 2;
+  if (body.length > room) body = room > 20 ? `${body.slice(0, room - 1)}…` : '';
+  return [head, body, tail].join(' ').replace(/\s+/g, ' ').trim();
 }
 
 /** A realistic sample event per alert type, for the preview endpoint and test alerts. */

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { AlertEvent } from '../store';
 import { alsoLine, channelLanguage, localize, voiceScript, STRINGS, type Lang } from './i18n';
+import { offlineAppLink } from '../alert_link';
 import { actionKeyboard } from './telegram_ui';
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,17 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
     ...(appLink(e) ? [`${s.report}: ${appLink(e)}`] : []),
     ...(loc.translated ? [esc(`EN: ${e.title}`)] : []),
   ].join('\n');
+}
+
+/**
+ * SMS text: the link that opens the alert in the phone app goes right under the
+ * header, so the 600-character cut never removes it. The alert is packed into
+ * the link itself, so it opens with mobile data off (backend/alert_link.ts).
+ */
+export function smsText(e: AlertEvent, lang: Lang = 'en', base = process.env.PUBLIC_URL): string {
+  const [head, ...rest] = formatText(e, false, lang).split('\n');
+  const link = offlineAppLink(e, base);
+  return [head, ...(link ? [link] : []), ...rest].join('\n');
 }
 
 export class TelegramChannel implements Channel {
@@ -162,7 +174,7 @@ export class TwilioChannel implements Channel {
     const withPrefix = (n: string) => (n.startsWith(prefix) ? n : `${prefix}${n}`);
     const body = new URLSearchParams({
       To: withPrefix(this.to!), From: withPrefix(this.from!),
-      Body: formatText(e, false, opts.lang ?? this.lang).slice(0, this.name === 'sms' ? 600 : 1500),
+      Body: (this.name === 'sms' ? smsText(e, opts.lang ?? this.lang) : formatText(e, false, opts.lang ?? this.lang)).slice(0, this.name === 'sms' ? 600 : 1500),
     });
     try {
       await this.post(`https://api.twilio.com/2010-04-01/Accounts/${this.sid}/Messages.json`, body.toString(), {

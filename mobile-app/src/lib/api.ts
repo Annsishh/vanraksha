@@ -46,6 +46,8 @@ export interface AlertImages { before?: string | null; after?: string | null; be
 
 export const api = {
   alerts: () => request<FieldAlert[]>('/api/alerts'),
+  /** One alert by id (fills in an alert opened from an SMS link). */
+  alert: (id: string) => request<FieldAlert>(`/api/alerts/${encodeURIComponent(id)}`),
   images: (id: string) => request<AlertImages>(`/api/alerts/${encodeURIComponent(id)}/images`, {}, 30000),
   me: () => request<{ role: 'officer' | 'citizen'; open: boolean }>('/api/auth/me'),
   login: (pin: string) => request<Session & { open?: boolean }>('/api/auth/login', post({ pin })),
