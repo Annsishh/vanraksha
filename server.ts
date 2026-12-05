@@ -146,7 +146,7 @@ async function startServer() {
   const real = scan.pipelineDeps();
   const routes = [
     // Field checks relayed phone-to-phone by QR (airplane mode), uploaded when a phone gets signal
-    transferRoutes({ store }),
+    transferRoutes({ store, requireSignature: process.env.TRANSFER_REQUIRE_SIGNATURE === 'true' }),
     ...(AUTOPILOT_ENABLED ? [autopilotRoutes({
       store, producer, regionTopic: REGION_TOPIC, fetchRasters: (bbox) => fetchWorldCoverRasters(bbox, http),
       searchImages: (bounds, since) => searchNewImages(bounds, since, http),

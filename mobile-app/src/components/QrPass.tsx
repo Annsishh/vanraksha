@@ -65,6 +65,11 @@ export function QrPass({ envelope, title, subtitle, onClose, extra }: { envelope
       <div className="text-center">
         <p className="text-lg font-bold">{title}</p>
         {cur.subtitle && <p className="text-sm text-black/60">{cur.subtitle}</p>}
+        {cur.envelope.kind === 'check' && (
+          <p className={`text-xs mt-0.5 ${cur.envelope.sig ? 'text-emerald-700' : 'text-black/45'}`}>
+            {cur.envelope.sig ? 'Signed by this phone ✓' : 'Not signed: needs the https:// link and an officer sign-in on this phone'}
+          </p>
+        )}
       </div>
       {images
         ? <img src={images[k % images.length]} alt={`QR frame ${(k % images.length) + 1} of ${images.length}`} className="w-full max-w-[min(92vw,70vh)] aspect-square" style={{ imageRendering: 'pixelated' }} />

@@ -4,6 +4,7 @@ import { base64ToBytes, bytesToBase64Url, utf8Decode, utf8Encode } from '../../.
 import type { AlertEvent } from '../../../backend/store';
 import { isFieldPhoto } from '../../../backend/field_photo';
 export { MAX_PHOTO_CHARS } from '../../../backend/field_photo';
+export { signingInput } from '../../../backend/transfer_signing';
 
 // ---------------------------------------------------------------------------
 // Airplane-mode transfer: alerts and field checks travel phone-to-phone with
@@ -32,11 +33,14 @@ export interface Envelope<P = unknown> {
   payload: P;
   /** SHA-256 (hex) of canonicalJson(payload). */
   fingerprint: string;
-  /** Phones it went through before this one (not part of the fingerprint). */
+  /** Phones it went through before this one (not part of the fingerprint or the signature). */
   hops: number;
-  /** Device signature (added in a later step). */
+  /** The registered phone that sealed it (device_key.ts); set together with `sig`. */
+  device?: string;
+  /** ECDSA P-256 / SHA-256 signature (IEEE P1363, base64url) of signingInput(envelope). */
   sig?: string;
 }
+
 
 /** The alert facts a phone with no signal needs to find the spot and check it. */
 export type TransferAlert = Pick<AlertEvent, 'id' | 'aoi_id' | 'type' | 'severity' | 'title' | 'message' | 'coords' | 'name' | 'createdAt'>

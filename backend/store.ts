@@ -25,6 +25,7 @@ import type { SimSessionInfo } from './sim/model';
 //   boundary:<id> + set boundaries      leases, approved diversions, no-go zones
 //   verifications (hash id→JSON)        field verdicts on alerts / reports
 //   transfer:rejections (list)          refused airplane-mode packets (newest first, capped)
+//   field:devices (hash id→JSON)        phones whose public keys may sign packets
 //   acks, escalations (hash alertId→JSON)  ranger "on my way" / unanswered-alert escalations
 //   users (hash id→JSON) + users:login (hash login→id)   citizen accounts
 //   evidence (hash ref→JSON)            fingerprints of issued PDF reports
@@ -216,7 +217,11 @@ export interface Verification {
    * Set when the check travelled phone-to-phone by QR with no network (airplane-mode
    * transfer) before a phone with signal uploaded it. Only intact packets are recorded.
    */
-  relay?: { from: string; uploadedBy?: string; hops: number; transferId: string; integrity: 'intact'; uploadedAt: string };
+  relay?: {
+    from: string; uploadedBy?: string; hops: number; transferId: string; integrity: 'intact'; uploadedAt: string;
+    /** The registered phone that signed the packet (absent: unsigned, e.g. a phone on plain http). */
+    device?: string; deviceLabel?: string;
+  };
   /** One small photo from the spot (base64 JPEG, ≤ 16 000 chars). */
   photo?: string;
 }
@@ -233,12 +238,20 @@ export interface TransferRejection {
   /** The phone that tried to upload it. */
   uploadedBy?: string;
   alertId?: string;
-  reason: 'altered' | 'time' | 'gps';
+  reason: 'altered' | 'time' | 'gps' | 'signature';
   /** Why, in words, for the ranger desk. */
   detail: string;
   at: string;
 }
 export const TRANSFER_REJECTIONS_LIMIT = 100;
+
+/** A phone whose public key may sign airplane-mode packets (registered by a signed-in officer). */
+export interface FieldDevice {
+  id: string;
+  publicJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string };
+  label: string;
+  registeredAt: string;
+}
 
 export const METRICS_LIMIT = 500;
 
@@ -260,6 +273,10 @@ export interface Store {
   /** Refused airplane-mode packets, newest first (capped). */
   saveTransferRejection(r: TransferRejection): Promise<void>;
   listTransferRejections(limit?: number): Promise<TransferRejection[]>;
+  /** Phones allowed to sign airplane-mode packets. */
+  saveDevice(d: FieldDevice): Promise<void>;
+  getDevice(id: string): Promise<FieldDevice | null>;
+  listDevices(): Promise<FieldDevice[]>;
 
   // ── ranger response ──
   saveAck(a: AlertAck): Promise<void>;
@@ -374,6 +391,7 @@ export class MemoryStore implements Store {
   counters: Record<string, number> = {};
   verifications = new Map<string, Verification>();
   transferRejections: TransferRejection[] = [];
+  devices = new Map<string, FieldDevice>();
   acks = new Map<string, AlertAck>();
   escalations = new Map<string, AlertEscalation>();
   users = new Map<string, CitizenUser>();
@@ -401,6 +419,9 @@ export class MemoryStore implements Store {
     this.emit({ type: 'transfer_rejected', transferId: r.transferId, ...(r.alertId ? { alertId: r.alertId } : {}), reason: r.reason, at: r.at });
   }
   async listTransferRejections(limit = TRANSFER_REJECTIONS_LIMIT) { return this.transferRejections.slice(0, limit); }
+  async saveDevice(d: FieldDevice) { this.devices.set(d.id, d); }
+  async getDevice(id: string) { return this.devices.get(id) ?? null; }
+  async listDevices() { return [...this.devices.values()]; }
   async saveAck(a: AlertAck) { this.acks.set(a.alertId, a); this.emit({ type: 'ack', alertId: a.alertId, by: a.by, at: a.at }); }
   async listAcks() { return [...this.acks.values()]; }
   async saveEscalation(e: AlertEscalation) { this.escalations.set(e.alertId, e); this.emit({ type: 'escalation', alertId: e.alertId, at: e.at }); }

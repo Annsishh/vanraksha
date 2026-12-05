@@ -5,6 +5,7 @@ import { enqueueCheck, flushOutbox, pendingChecks, failedChecks, type PendingChe
 import { api, sendCheck, sendRelay, type AlertImages } from './api';
 import { demoCorruptOn, deviceLabel, enqueueRelay, failedRelays, flushRelays, markViaTransfer, pendingRelays, receivedAlert, setDemoCorrupt, viaTransferIds, type RelayItem } from './relay';
 import { corruptOneByte, type AlertPayload, type CheckPayload, type Envelope } from './transfer';
+import { deviceKey, markRegistered, signEnvelope } from './device_key';
 import { useFieldStream, useOnline } from './live';
 import { alertRanger } from './notify';
 
@@ -35,6 +36,8 @@ export function useField(started: boolean) {
   /** Relayed checks the server refused (altered in transit / implausible). */
   const [relayFailed, setRelayFailed] = useState<RelayItem[]>([]);
   const [demoCorrupt, setDemoCorruptState] = useState(demoCorruptOn);
+  /** Whether checks this phone passes on are signed: 'signed', 'unregistered' (needs officer sign-in) or 'unavailable' (plain http). */
+  const [signing, setSigning] = useState<'signed' | 'unregistered' | 'unavailable'>('unavailable');
   /** Alerts that reached this phone by airplane-mode transfer. */
   const [via, setVia] = useState<Set<string>>(new Set());
 
@@ -165,8 +168,33 @@ export function useField(started: boolean) {
     return r;
   }, [kv, commit]);
 
+  /** Registers this phone's public key with the server once (needs signal and an officer sign-in). */
+  const registerDevice = useCallback(async () => {
+    if (!kv) return;
+    try {
+      const dk = await deviceKey(kv);
+      if (!dk) { setSigning('unavailable'); return; }
+      if (dk.registeredWith?.includes(location.origin)) { setSigning('signed'); return; }
+      setSigning('unregistered');
+      if (!navigator.onLine) return;
+      await api.registerDevice({ id: dk.id, publicKey: dk.publicJwk, label: deviceLabel() });
+      await markRegistered(kv, dk, location.origin);
+      setSigning('signed');
+    } catch { /* not signed in yet or no signal: tried again on the next sync */ }
+  }, [kv]);
+
+  /** A packet this phone seals, signed once the server knows this phone's key (unsigned before that). */
+  const signPacket = useCallback(async <P,>(env: Envelope<P>): Promise<Envelope<P>> => {
+    if (!kv) return env;
+    try {
+      const dk = await deviceKey(kv);
+      return dk?.registeredWith?.includes(location.origin) ? await signEnvelope(env, dk) : env;
+    } catch { return env; }
+  }, [kv]);
+
   const flush = useCallback(async (): Promise<FlushResult | null> => {
     if (!kv) return null;
+    void registerDevice();
     void flushRelaysNow();
     const r = await flushOutbox(kv, sendCheck);
     setPending(r.remaining);
@@ -177,7 +205,7 @@ export function useField(started: boolean) {
       await commit(next);
     }
     return r;
-  }, [kv, commit]);
+  }, [kv, commit, flushRelaysNow, registerDevice]);
 
   /**
    * A packet read from another phone's QR code. An alert joins the feed; a
@@ -262,8 +290,8 @@ export function useField(started: boolean) {
 
   return {
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
-    connected, online, relays, relayFailed, via, demoCorrupt,
-    refresh, flush, submitCheck, getImages, markSeen, receivePacket,
+    connected, online, relays, relayFailed, via, demoCorrupt, signing,
+    refresh, flush, submitCheck, getImages, markSeen, receivePacket, signPacket,
     setDemoCorrupt: (on: boolean) => { setDemoCorrupt(on); setDemoCorruptState(on); },
     dismissBanner: () => setBanner(null),
   };

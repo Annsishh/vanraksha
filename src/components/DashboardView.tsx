@@ -217,7 +217,7 @@ const EVENT_TEXT: Record<LiveEvent['type'], (e: any) => string> = {
   verification: (e) => `Field check: ${e.targetId} → ${e.verdict.replace('_', ' ')}`,
   ack: (e) => `${e.by} is on the way · ${e.alertId}`,
   escalation: (e) => `Escalated — no response · ${e.alertId}`,
-  transfer_rejected: (e) => `Relayed field check refused (${e.reason === 'altered' ? 'altered in transit' : `implausible ${e.reason}`})${e.alertId ? ` · ${e.alertId}` : ''}`,
+  transfer_rejected: (e) => `Relayed field check refused (${({ altered: 'altered in transit', time: 'impossible time', gps: 'GPS not at the spot', signature: 'unknown phone or bad signature' } as Record<string, string>)[e.reason] ?? e.reason})${e.alertId ? ` · ${e.alertId}` : ''}`,
 };
 const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a59', scan: '#338ced', verification: '#0aac23', report: '#efefef', region: '#9887ef', ack: '#fbb315', escalation: '#dc3c3d', transfer_rejected: '#dc3c3d' };
 

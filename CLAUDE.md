@@ -92,3 +92,7 @@ When in doubt, switch to planning mode and refer to the project outline on this 
   - A "how did the upload go" message must read the settled queue for this exact receipt (transfer id plus `receivedAt`), not only its own run's result, because another run may have uploaded it first.
 - 2026-12-05: "Is a rejection newer than the verdict?" compared the rejection's server time with `Verification.at`. For a relayed check, `at` is when the ranger made the check in the field, hours before the upload. Use `relay.uploadedAt ?? at` for when a verdict *came in*.
 - 2026-12-05: A fourth header chip on the phone ("Demo: corrupting") overlapped the app title at 390 px. Show a mode that must not be missed as a full-width strip under the header, not as another chip.
+- 2026-12-05 (device signatures): `crypto.subtle` (WebCrypto) only exists on https:// or localhost. A phone on the plain-http Wi-Fi address can't make or use a signing key; that is also why the app carries its own SHA-256. Two rules follow:
+  - Signatures must degrade: those phones send unsigned packets, labelled "unsigned". `TRANSFER_REQUIRE_SIGNATURE=true` refuses unsigned packets only when every phone uses the https link.
+  - A phone signs only after the server has its public key (`registeredWith`). Otherwise every packet from a phone that was never signed in would be refused as "unknown phone".
+  - The private key is created non-extractable and stored as a CryptoKey in IndexedDB. Node verifies WebCrypto's 64-byte signatures with `dsaEncoding: 'ieee-p1363'`.

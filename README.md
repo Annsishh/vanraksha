@@ -85,7 +85,16 @@ Rangers install a phone app (a PWA, so no app store). An officer can send a spot
 - **Airplane mode (no network at all):** any alert, or a field check waiting for signal, can be passed to another phone as an animated QR code (**Pass on (QR)** → **Receive** on the other phone).
   - The packet carries a SHA-256 fingerprint of its contents. The phone refuses one that was altered, and the server re-checks it independently.
   - A received check waits on that phone and is uploaded by whichever phone gets signal first (`POST /api/field/transfer`). Replays are rejected.
-  - The dashboard shows it as "relayed via … · intact".
+  - The server also refuses a check that cannot be true:
+    - timed in the future, before its alert, or more than 30 days ago;
+    - a GPS position that isn't a real place, or more than 50 km from the spot.
+  - Refused packets show on the ranger desk and the dashboard as "Rejected ✗ — altered in transit" (or the reason).
+  - For a live demo, the **Receive** screen has a switch, "corrupt one byte before upload".
+  - **Photos:** a check can carry one photo of the spot, shrunk to about 7 KB. A passed-on alert can add 128 px before/after satellite thumbnails.
+  - **Signatures:** each phone makes an ECDSA P-256 key. The private key is non-extractable and stays in IndexedDB. The phone registers the public key while an officer is signed in (`POST /api/field/devices`) and signs the checks it seals.
+    - A signed packet from an unknown phone, or with a bad signature, is refused.
+    - Phones on plain `http://` have no WebCrypto, so their checks go unsigned; set `TRANSFER_REQUIRE_SIGNATURE=true` to refuse those.
+  - The dashboard shows a relayed check as "relayed via … · intact · signed by …".
   - The camera needs the HTTPS link (cloudflared).
 - **On a phone:** same Wi-Fi → scan the QR code on the dashboard. For GPS, notifications and install, use HTTPS: `cloudflared tunnel --url http://localhost:3000` and set `PUBLIC_URL` to the tunnel address.
 
@@ -266,7 +275,8 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `POST /api/autopilot/plan` `{districtId}` · `POST /api/autopilot` `{districtId, keepWatching?}` (officer) · `GET /api/autopilot[/:id]` | Autopilot: plan a district, start a run, runs and progress |
 | `PATCH /api/autopilot/:id` `{keepWatching}` · `POST /api/autopilot/:id/check` (officer) | Autopilot ON/OFF; "Run now" (look for new Sentinel-2 images at once) |
 | `POST /api/autopilot[/plan]` `{boundaryId}` | Autopilot over an uploaded division or range (Boundaries → "Monitoring area"; never part of the legal check) |
-| `POST /api/field/transfer` `{envelope, uploadedBy?}` (officer) | A field check relayed phone-to-phone by QR (airplane mode): fingerprint re-checked, replays rejected |
+| `POST /api/field/transfer` `{envelope, uploadedBy?}` (officer) | A field check relayed phone-to-phone by QR (airplane mode): fingerprint, device signature, time and GPS checked, replays rejected |
+| `POST /api/field/devices` `{id, publicKey, label}` · `GET /api/field/devices` (officer) | Register a phone's public signing key (EC P-256 JWK); list registered phones |
 | `POST /api/sim/sessions` · `…/:id/events` · `…/:id/pass` · `…/:id/reset` · `GET …/:id/scene/:day.jpg` | Forest simulator (`SIM_ENABLED`, officer) |
 
 ---

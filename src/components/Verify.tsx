@@ -17,10 +17,10 @@ export function VerdictTag({ v }: { v: Verification }) {
   const Icon = m.icon;
   return (
     <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: m.color }}
-      title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}${v.relay ? ` · relayed phone-to-phone by QR from ${v.relay.from} (${v.relay.hops} hop(s)), fingerprint intact` : ''}`}>
+      title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}${v.relay ? ` · relayed phone-to-phone by QR from ${v.relay.from} (${v.relay.hops} hop(s)), fingerprint intact, ${v.relay.device ? `signed by ${v.relay.deviceLabel ?? v.relay.device}` : 'unsigned'}` : ''}`}>
       <Icon size={12} />{m.label}
       {/* Checked on the ground with no network and passed on by QR (airplane mode) */}
-      {v.relay && <span className="font-normal text-white/55"> · relayed via {v.relay.from} · intact</span>}
+      {v.relay && <span className="font-normal text-white/55"> · relayed via {v.relay.from} · intact{v.relay.device ? ` · signed by ${v.relay.deviceLabel ?? 'a registered phone'} ✓` : ' · unsigned'}</span>}
       {v.photo && <FieldPhoto b64={v.photo} />}
     </span>
   );
@@ -58,6 +58,7 @@ const REJECTION_TEXT: Record<TransferRejection['reason'], string> = {
   altered: 'Rejected ✗ — altered in transit',
   time: 'Rejected ✗ — impossible time',
   gps: 'Rejected ✗ — GPS not at the spot',
+  signature: 'Rejected ✗ — unknown phone or bad signature',
 };
 
 /** A field check relayed phone-to-phone by QR that the server refused (officers only). */

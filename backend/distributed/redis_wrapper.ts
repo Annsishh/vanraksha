@@ -8,7 +8,7 @@ import type { SimSessionInfo } from '../sim/model';
 import {
   ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, SIM_SESSION_TTL_SECONDS, TRANSFER_REJECTIONS_LIMIT, scanEvent,
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
-  type LiveEvent, type ScanMetric, type Verification, type TransferRejection,
+  type LiveEvent, type ScanMetric, type Verification, type TransferRejection, type FieldDevice,
   type AlertAck, type AlertEscalation, type CitizenUser, type EvidenceRecord,
 } from '../store';
 
@@ -92,6 +92,19 @@ export class RedisWatcherState implements Store {
 
   async listTransferRejections(limit = TRANSFER_REJECTIONS_LIMIT): Promise<TransferRejection[]> {
     return (await this.client.lrange('transfer:rejections', 0, limit - 1)).map((r) => JSON.parse(r));
+  }
+
+  async saveDevice(d: FieldDevice): Promise<void> {
+    await this.client.hset('field:devices', d.id, JSON.stringify(d));
+  }
+
+  async getDevice(id: string): Promise<FieldDevice | null> {
+    const raw = await this.client.hget('field:devices', id);
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  async listDevices(): Promise<FieldDevice[]> {
+    return Object.values(await this.client.hgetall('field:devices')).map((r) => JSON.parse(r));
   }
 
   // ── Ranger response ───────────────────────────────────────────────────────

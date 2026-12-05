@@ -49,6 +49,8 @@ export const api = {
   images: (id: string) => request<AlertImages>(`/api/alerts/${encodeURIComponent(id)}/images`, {}, 30000),
   me: () => request<{ role: 'officer' | 'citizen'; open: boolean }>('/api/auth/me'),
   login: (pin: string) => request<Session & { open?: boolean }>('/api/auth/login', post({ pin })),
+  /** Registers this phone's public signing key (officer sign-in needed). */
+  registerDevice: (body: { id: string; publicKey: JsonWebKey; label: string }) => request<{ device: { id: string } }>('/api/field/devices', post(body)),
 };
 
 /** Sends one queued field check; the outbox decides whether to retry from the result. */

@@ -195,7 +195,7 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
         </p>
         {v.note && <p className="text-sm text-white/75">“{v.note}”</p>}
         {v.photo && <img src={`data:image/jpeg;base64,${v.photo}`} alt="Photo from the spot" className="mt-1 w-40 rounded-lg" />}
-        {v.relay && <p className="text-xs text-white/50 flex items-center gap-1"><Plane size={11} />Relayed by QR from {v.relay.from} · {v.relay.hops} hop{v.relay.hops === 1 ? '' : 's'} · arrived intact</p>}
+        {v.relay && <p className="text-xs text-white/50 flex items-center gap-1"><Plane size={11} />Relayed by QR from {v.relay.from} · {v.relay.hops} hop{v.relay.hops === 1 ? '' : 's'} · arrived intact{v.relay.device ? ' · signed ✓' : ' · unsigned'}</p>}
         <button className="text-xs text-white/50 underline" onClick={() => setEditing(true)}>Update this check</button>
       </section>
     );
@@ -229,7 +229,7 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
         <div className="rounded-lg bg-amber-400/10 border border-amber-400/20 px-3 py-2 text-xs text-amber-200 space-y-2">
           <p>A check is saved on this phone and waiting for signal{waiting.lastError ? ` (${waiting.lastError})` : ''}. Submitting again replaces it.</p>
           <button className="btn-outline w-full py-1.5 text-xs text-white"
-            onClick={() => onPass({ env: checkEnvelope(waiting, deviceLabel()), title: 'Pass this check on', subtitle: 'The phone that reaches signal first uploads it' })}>
+            onClick={async () => onPass({ env: await field.signPacket(checkEnvelope(waiting, deviceLabel())), title: 'Pass this check on', subtitle: 'The phone that reaches signal first uploads it' })}>
             <QrCode size={14} />Pass this check on (QR) to a phone that may get signal sooner
           </button>
         </div>
