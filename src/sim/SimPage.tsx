@@ -3,11 +3,12 @@ import {
   ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, Flame, FlaskConical, Hand, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees, X,
 } from 'lucide-react';
 import { encodeCells, fromWireEvent, lossHa, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo, type SimTool } from '../../backend/sim/model';
-import { api, type Health } from '../lib/api';
+import { api, type AreaRecord, type Health } from '../lib/api';
 import { useSession } from '../lib/auth';
 import { useLiveEvent } from '../lib/live';
 import { OfficerButton } from '../components/Verify';
-import { BrushRing, ForestScene, type GroundPointer } from './ForestScene';
+import { BrushRing, ForestScene, SatellitePass, type GroundPointer } from './ForestScene';
+import { PASS_ANIM_MS, stageList, stageState } from './pass_anim';
 import { treeLayout } from './geometry';
 import { simApi, savedSessionId, saveSessionId, SimApiError } from './api';
 import {
@@ -45,6 +46,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const [passing, setPassing] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
   const [result, setResult] = useState<SimPassSummary | null>(null);
+  /** The pipeline's own record of the last pass (the images it compared, its change map). */
+  const [record, setRecord] = useState<AreaRecord | null>(null);
   const [deliveries, setDeliveries] = useState<Record<string, Delivery[]>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const officer = useSession();
@@ -192,9 +195,14 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     if (!session || passing) return;
     setPassing(true); setStage(null); setNotice(null); setResult(null);
     try {
-      const { summary, session: next } = await simApi.pass(session.id);
+      // With context cached a pass takes ~1 s: keep the satellite on screen for one full crossing
+      const [{ summary, session: next }] = await Promise.all([
+        simApi.pass(session.id),
+        new Promise((r) => setTimeout(r, PASS_ANIM_MS)),
+      ]);
       setSession(next);
       setResult(summary);
+      api.history(next.aoi_id).then(setRecord).catch(() => setRecord(null));
       if (summary.status === 'failed') setNotice(`The pipeline could not finish: ${summary.error ?? 'unknown error'}`);
     } catch (e) { fail(e); } finally { setPassing(false); setStage(null); }
   };
@@ -204,7 +212,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     try {
       const fresh = await simApi.reset(session.id);
       saveSessionId(fresh.id);
-      setSession(fresh); setResult(null); setDeliveries({}); setNotice(null);
+      setSession(fresh); setResult(null); setRecord(null); setDeliveries({}); setNotice(null);
     } catch (e) { fail(e); }
   };
 
@@ -229,10 +237,11 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       <main className="relative flex-1 min-h-0">
         {state.kind === 'ready' && world && (
           <ForestScene world={world} layout={layout} falling={falling} pointer={pointer} painting={tool !== 'look'}>
-            {tool !== 'look' && (
+            {tool !== 'look' && !passing && (
               <BrushRing at={cursor} active={stroke.length > 0}
                 radius={tool === 'chainsaw' ? 6 : tool === 'road' ? ROAD_RADIUS_M : radius} />
             )}
+            <SatellitePass active={passing} />
           </ForestScene>
         )}
 
@@ -294,14 +303,24 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
 
             {passing && (
               <div className="absolute top-3 right-3 w-[min(360px,calc(100vw-1.5rem))] rounded-xl bg-[#0c110d]/92 border border-amber-400/30 p-4 space-y-2 shadow-2xl">
-                <p className="text-sm font-semibold flex items-center gap-2"><Satellite size={16} className="text-amber-300 animate-pulse" />Sentinel-2 and Sentinel-1 passing overhead</p>
+                <p className="text-sm font-semibold flex items-center gap-2"><Satellite size={16} className="text-amber-300 animate-pulse" />Satellite pass</p>
                 <p className="text-xs text-white/65">The forest is turned into synthetic satellite data and run through the <b>real</b> VanRakshak pipeline — the same code that scans real Sentinel-2.</p>
-                <p className="text-xs text-amber-200 flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" />{stage ?? 'Queued'}</p>
+                <ol className="space-y-1">
+                  {stageList().map((s, k, list) => {
+                    const st = stageState(list, k, stage);
+                    return (
+                      <li key={s} className={`text-xs flex items-center gap-1.5 ${st === 'todo' ? 'text-white/35' : st === 'active' ? 'text-amber-100' : 'text-white/70'}`}>
+                        {st === 'done' ? <CheckCircle2 size={12} className="text-emerald-400" /> : st === 'active' ? <Loader2 size={12} className="animate-spin text-amber-300" /> : <span className="w-3 h-3 rounded-full border border-white/20 inline-block" />}
+                        {s}
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
             )}
 
             {result && !passing && (
-              <ResultCard result={result} deliveries={deliveries} onClose={() => setResult(null)}
+              <ResultCard result={result} record={record} deliveries={deliveries} onClose={() => setResult(null)}
                 onOpen={() => navigate(`#/app/area/${session.aoi_id}`)} />
             )}
 
@@ -350,10 +369,14 @@ const VERDICT_TEXT: Record<string, string> = {
   likely_illegal: 'Likely illegal', permitted: 'Likely permitted', unverified: 'Permit unknown', no_loss: 'No significant clearing',
 };
 
-function ResultCard({ result: r, deliveries, onClose, onOpen }: {
-  result: SimPassSummary; deliveries: Record<string, Delivery[]>; onClose: () => void; onOpen: () => void;
+function ResultCard({ result: r, record, deliveries, onClose, onOpen }: {
+  result: SimPassSummary; record: AreaRecord | null; deliveries: Record<string, Delivery[]>; onClose: () => void; onOpen: () => void;
 }) {
   const p = PRIORITY_STYLE[r.priority ?? 'low'] ?? PRIORITY_STYLE.low;
+  const [overlay, setOverlay] = useState(true);
+  const before = record?.baseline?.imageBase64 ? record.baseline : record?.frames?.find((f) => f.label === 'T-60');
+  const after = record?.frames?.[0];
+  const changeMap = record?.landChange?.changeMapBase64;
   return (
     <div className="absolute top-3 right-3 w-[min(400px,calc(100vw-1.5rem))] max-h-[calc(100%-7.5rem)] overflow-y-auto rounded-xl bg-[#0c110d]/95 border border-white/10 shadow-2xl">
       <div className="p-4 space-y-3">
@@ -376,6 +399,31 @@ function ResultCard({ result: r, deliveries, onClose, onOpen }: {
           <Fact label="Fresh (pass-to-pass)" value={r.recentLostHa != null ? `${r.recentLostHa.toFixed(2)} ha` : '—'} hint="last 5 days" />
           <Fact label="Radar (Sentinel-1)" value={r.radarLossHa != null ? `${r.radarLossHa.toFixed(2)} ha` : '—'} hint="sees through cloud" />
         </div>
+
+        {before?.imageBase64 && after?.imageBase64 && (
+          <div className="space-y-1.5">
+            <p className="text-[10px] uppercase tracking-wider text-white/50">What the satellite saw (synthetic Sentinel-2)</p>
+            <div className="grid grid-cols-2 gap-2">
+              <figure className="space-y-1">
+                <img src={`data:image/jpeg;base64,${before.imageBase64}`} alt="Before: a year ago" className="aspect-square w-full rounded-md object-cover" />
+                <figcaption className="text-[10px] text-white/55 text-center">Year ago · {before.date}</figcaption>
+              </figure>
+              <figure className="space-y-1">
+                <div className="relative aspect-square w-full rounded-md overflow-hidden">
+                  <img src={`data:image/jpeg;base64,${after.imageBase64}`} alt="After: this pass" className="absolute inset-0 w-full h-full object-cover" />
+                  {overlay && changeMap && <img src={`data:image/png;base64,${changeMap}`} alt="Change map" className="absolute inset-0 w-full h-full object-cover" style={{ imageRendering: 'pixelated' }} />}
+                </div>
+                <figcaption className="text-[10px] text-white/55 text-center">This pass · {after.date}</figcaption>
+              </figure>
+            </div>
+            {changeMap && (
+              <label className="flex items-center gap-1.5 text-[11px] text-white/65 cursor-pointer">
+                <input type="checkbox" checked={overlay} onChange={(e) => setOverlay(e.target.checked)} className="accent-amber-400" />
+                Change map (yellow = canopy loss, orange = bare soil, violet = built-up, magenta = burn, blue = water)
+              </label>
+            )}
+          </div>
+        )}
 
         {r.confidence && r.confidence.signals.length > 0 && (
           <div className="text-xs space-y-1">

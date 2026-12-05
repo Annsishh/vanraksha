@@ -4,6 +4,7 @@ import { OrbitControls, Sky } from '@react-three/drei';
 import * as THREE from 'three';
 import { COVER, GRID, type World } from '../../backend/sim/model';
 import { HALF_M, groundPixels, hash01, heightAt, type TreeSpot } from './geometry';
+import { satelliteAt, scanLineZ } from './pass_anim';
 
 // ---------------------------------------------------------------------------
 // The 3D forest: a 1.28 km tile of gentle hills, one instanced tree per forest
@@ -229,7 +230,11 @@ export interface ForestSceneProps {
 export function ForestScene({ world, layout, falling, pointer, painting, children }: ForestSceneProps) {
   return (
     <Canvas camera={{ position: [0, 620, 880], fov: 50, near: 2, far: 9000 }} dpr={[1, 2]} gl={{ antialias: true }}
-      onCreated={({ gl }) => { gl.toneMappingExposure = 1.2; }}>
+      onCreated={({ gl, scene }) => {
+        gl.toneMappingExposure = 1.2;
+        // Dev builds only: lets the headless-Chrome checks inspect the scene (software WebGL renders ~2 fps)
+        if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) (window as unknown as { __vrSimScene?: THREE.Scene }).__vrSimScene = scene;
+      }}>
       <color attach="background" args={['#a9c6dc']} />
       <fog attach="fog" args={['#a9c6dc', 1300, 3800]} />
       <Sky distance={4500} sunPosition={[0.6, 0.35, -0.7]} turbidity={5} rayleigh={1.1} mieCoefficient={0.004} />
@@ -263,5 +268,45 @@ export function BrushRing({ at, radius, active }: { at: { x: number; z: number }
       <ringGeometry args={[Math.max(1, radius - 2.5), radius, 64]} />
       <meshBasicMaterial color={active ? '#f87171' : '#fbbf24'} transparent opacity={0.95} depthTest={false} />
     </mesh>
+  );
+}
+
+/**
+ * Satellite pass: Sentinel crosses the sky north → south with a faint beam,
+ * and a scan line sweeps the tile under it, looping until the pipeline answers.
+ */
+export function SatellitePass({ active }: { active: boolean }) {
+  const sat = useRef<THREE.Group>(null);
+  const line = useRef<THREE.Mesh>(null);
+  const start = useRef(0);
+  useEffect(() => { if (active) start.current = performance.now(); }, [active]);
+  useFrame(() => {
+    if (!active || !sat.current || !line.current) return;
+    const t = performance.now() - start.current;
+    const p = satelliteAt(t);
+    sat.current.position.set(p.x, p.y, p.z);
+    line.current.position.z = scanLineZ(t);
+  });
+  if (!active) return null;
+  return (
+    <>
+      <group ref={sat} name="satellite">
+        <mesh><boxGeometry args={[26, 14, 14]} /><meshStandardMaterial color="#d9dde3" metalness={0.6} roughness={0.35} /></mesh>
+        {[-1, 1].map((side) => (
+          <mesh key={side} position={[side * 42, 0, 0]}>
+            <boxGeometry args={[52, 1.5, 20]} /><meshStandardMaterial color="#1e3a8a" emissive="#1d4ed8" emissiveIntensity={0.4} metalness={0.3} roughness={0.4} />
+          </mesh>
+        ))}
+        {/* Field of view down to the ground */}
+        <mesh position={[0, -360, 0]}>
+          <coneGeometry args={[70, 720, 24, 1, true]} />
+          <meshBasicMaterial color="#7dd3fc" transparent opacity={0.07} depthWrite={false} side={THREE.DoubleSide} />
+        </mesh>
+      </group>
+      <mesh ref={line} name="scan-line" rotation-x={-Math.PI / 2} position-y={48} renderOrder={5}>
+        <planeGeometry args={[HALF_M * 2 + 20, 14]} />
+        <meshBasicMaterial color="#67e8f9" transparent opacity={0.55} depthTest={false} depthWrite={false} />
+      </mesh>
+    </>
   );
 }
