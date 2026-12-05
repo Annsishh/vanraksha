@@ -84,18 +84,18 @@ export function OfficerButton({ mode, onSignedIn }: { mode?: 'pin' | 'open'; onS
   const [error, setError] = useState<string | null>(null);
 
   if (mode === 'open') {
-    return <span className="chip" title="OFFICER_PIN is not set on the server — every visitor can verify and delete. Set it in .env for production."><KeyRound size={11} /> Open mode</span>;
+    return <span className="chip" title="OFFICER_PIN is not set on the server — every visitor can verify and delete. Set it in .env for production."><KeyRound size={11} /> <span className="hidden sm:inline">Open mode</span></span>;
   }
   if (session) {
     return (
       <button className="chip hover:border-white/25" onClick={() => setSession(null)} title={`Signed in until ${new Date(session.expiresAt).toLocaleString()}`}>
-        <ShieldCheck size={11} className="text-emerald-400" /> Officer <LogOut size={11} />
+        <ShieldCheck size={11} className="text-emerald-400" /> <span className="hidden sm:inline">Officer</span> <LogOut size={11} />
       </button>
     );
   }
   return (
     <div className="relative">
-      <button className="chip hover:border-white/25" onClick={() => setOpen((v) => !v)}><KeyRound size={11} /> Officer sign-in</button>
+      <button className="chip hover:border-white/25" onClick={() => setOpen((v) => !v)} aria-label="Officer sign-in" title="Officer sign-in"><KeyRound size={11} /> <span className="hidden sm:inline">Officer sign-in</span></button>
       {open && (
         <form className="absolute right-0 top-8 w-56 glass p-3 space-y-2 z-[1100]" onSubmit={async (e) => {
           e.preventDefault(); setError(null);

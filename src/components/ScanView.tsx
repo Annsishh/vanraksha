@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { MapPin, Search, AlertTriangle, Flame, Eye, CheckCircle2, Circle, Loader2, Radio } from 'lucide-react';
+import { MapPin, Search, AlertTriangle, Flame, Eye, CheckCircle2, Circle, Loader2, Radio, Bot } from 'lucide-react';
 import { MapView } from './MapView';
 import { ResultView } from './ResultView';
 import { Card, Empty, PriorityBadge, Skeleton } from './ui';
@@ -9,6 +9,7 @@ import { api, type HotspotFeed, type LiveStats, type WatchEntry } from '../lib/a
 import { timeAgo, fmtHa } from '../lib/format';
 import type { useScanJob } from '../lib/useScanJob';
 import { SCAN_STAGES } from '../../backend/scan_stages';
+import { AutopilotDialog } from '../autopilot/AutopilotDialog';
 
 function parse(text: string): { lat: number; lng: number } | null {
   const parts = text.split(',').map((s) => Number(s.trim()));
@@ -19,8 +20,10 @@ function parse(text: string): { lat: number; lng: number } | null {
 
 const PRIORITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
 
-export function ScanView({ job, onShare, onManageBoundaries, onOpen }: {
+export function ScanView({ job, onShare, onManageBoundaries, onOpen, onOpenRegion }: {
   job: ReturnType<typeof useScanJob>; onShare?: (aoiId: string) => void; onManageBoundaries?: () => void; onOpen?: (aoiId: string) => void;
+  /** Opens a region / Autopilot run (#/app/region/<id>). */
+  onOpenRegion?: (regionId: string) => void;
 }) {
   const [text, setText] = useState('');
   const [name, setName] = useState('');
@@ -32,6 +35,7 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen }: {
   const [hotspotError, setHotspotError] = useState<string | null>(null);
   const [watches, setWatches] = useState<WatchEntry[] | null>(null);
   const [stats, setStats] = useState<LiveStats | null>(null);
+  const [autopilot, setAutopilot] = useState(false);
 
   useEffect(() => {
     api.hotspots().then(setHotspots).catch((e) => setHotspotError(e.message));
@@ -52,14 +56,15 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen }: {
   }, [job.state.phase === 'done' ? job.state.aoiId : null]);
 
   const pick = (lat: number, lng: number, label = '') => { setText(`${lat.toFixed(5)}, ${lng.toFixed(5)}`); setName(label); };
-  const atRisk = (watches ?? []).filter((w) => w.lastPriority && w.lastPriority !== 'low')
+  const atRisk = (watches ?? []).filter((w) => !w.simulation && w.lastPriority && w.lastPriority !== 'low')
     .sort((a, b) => (PRIORITY_RANK[b.lastPriority!] ?? 0) - (PRIORITY_RANK[a.lastPriority!] ?? 0) || (b.lastLostSqKm ?? 0) - (a.lastLostSqKm ?? 0))
     .slice(0, 4);
   const forestFires = (hotspots?.hotspots ?? []).filter((h) => h.forest).slice(0, 5);
 
   return (
     <div className="space-y-6">
-      <div className="grid lg:grid-cols-5 gap-6">
+      {/* grid-cols-1 = minmax(0, 1fr): on phones the column never grows wider than the screen */}
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
         <Card className="lg:col-span-2" title="Area of interest" icon={<MapPin size={16} />}>
           <div className="space-y-4">
             <label className="block space-y-1.5">
@@ -72,9 +77,14 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen }: {
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Kodagu block 4" className="input" />
             </label>
             <LocateButton onFix={(f) => { setYou(f); setText(`${f.lat.toFixed(5)}, ${f.lng.toFixed(5)}`); setName('My location'); }} />
-            <button disabled={!coords || running} onClick={() => coords && job.start(coords, name || undefined)} className="btn-primary w-full justify-center py-3">
-              <Search size={16} /> {running ? 'Scanning…' : 'Scan & add to watchlist'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button disabled={!coords || running} onClick={() => coords && job.start(coords, name || undefined)} className="btn-primary flex-1 min-w-[12rem] justify-center py-3">
+                <Search size={16} /> {running ? 'Scanning…' : 'Scan & add to watchlist'}
+              </button>
+              <button onClick={() => setAutopilot(true)} className="btn-secondary justify-center py-3 px-4" title="Watch a whole district — no coordinates needed">
+                <Bot size={16} /> Autopilot
+              </button>
+            </div>
             <p className="text-[11px] text-white/45">
               A 1.28 km tile at 10 m resolution{stats?.medianScanSec ? <> · scans currently take <b className="text-white/70">~{stats.medianScanSec} s</b> (median)</> : null}.
             </p>
@@ -144,6 +154,10 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen }: {
       {job.state.phase === 'done' && (
         <ResultView record={job.state.record} onManageBoundaries={onManageBoundaries}
           onRescan={() => job.rescan(job.state.phase === 'done' ? job.state.aoiId : '')} />
+      )}
+
+      {autopilot && (
+        <AutopilotDialog onClose={() => setAutopilot(false)} onStarted={(id) => { setAutopilot(false); onOpenRegion?.(id); }} />
       )}
 
       {job.state.phase === 'idle' && !coords && (

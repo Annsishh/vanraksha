@@ -101,7 +101,9 @@ export function RegionView({ onOpenArea, regionId, onSelectRegion }: {
     };
   }), [detail]);
 
-  const regionRect: MapRect[] = detail ? [{
+  // Autopilot runs show the district outline instead of the bounding rectangle
+  const outline = detail?.region.outline ? [{ id: 'district', rings: detail.region.outline, color: '#fbbf24', label: detail.region.name }] : [];
+  const regionRect: MapRect[] = detail && !detail.region.outline ? [{
     id: 'outline', color: '#34d399', fillColor: null, weight: 2,
     bounds: [[detail.region.bounds.south, detail.region.bounds.west], [detail.region.bounds.north, detail.region.bounds.east]],
   }] : [];
@@ -173,6 +175,7 @@ export function RegionView({ onOpenArea, regionId, onSelectRegion }: {
           <MapView height={560} onPick={pick} crosshair={drawing} initialZoom={5}
             draft={drawing ? { mode: 'rect', points: corners } : null}
             rectangles={[...regionRect, ...rects]}
+            polygons={outline}
             you={you}
             fit={detail ? [[detail.region.bounds.south, detail.region.bounds.west], [detail.region.bounds.north, detail.region.bounds.east]]
               : you ? boundsAround(you.lat, you.lng, 6) : null} />
@@ -182,6 +185,13 @@ export function RegionView({ onOpenArea, regionId, onSelectRegion }: {
 
       {detail && p && (
         <>
+          {detail.region.autopilot && (
+            <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-4 py-3 text-sm flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="font-semibold text-amber-100">{detail.region.name}</span>
+              <span className="text-white/65">{detail.region.autopilot.areaSqKm.toLocaleString()} km² · {detail.region.autopilot.forestTiles} forest tiles of {detail.region.autopilot.totalTiles} screened</span>
+              <span className="text-white/45 text-xs">Forest mask: {detail.region.autopilot.landcover} · up to {detail.region.maxPromotions} full scans</span>
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Stat label="Tiles screened" value={`${p.total - p.queued} / ${p.total}`} hint={p.queued ? 'Workers running in parallel…' : 'Complete'} />
             <Stat label="Forest loss (1 yr)" value={fmtHa(p.lostSqKm)} hint="Sum over clear tiles" />

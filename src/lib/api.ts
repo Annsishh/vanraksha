@@ -55,6 +55,21 @@ export interface Health {
 
 export interface Delivery { channel: string; ok: boolean; detail?: string; }
 
+/** Autopilot: a district and its screening plan. */
+export interface DistrictSummary { id: string; name: string; state: string; bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number } }
+export interface AutopilotPlan {
+  district: { id: string; name: string; state: string };
+  outline: [number, number][][];
+  totalTiles: number;
+  forestTiles: number;
+  areaSqKm: number;
+  minForest: number;
+  landcover: string;
+  estMinutes: number;
+  tileKm: number;
+  maxTiles: number;
+}
+
 /** Ranger phones listening right now, and the URLs a phone should open. */
 export interface FieldStatus { fieldClients: number; urls: string[]; severities: string[] }
 export interface DispatchRequest {
@@ -142,6 +157,11 @@ export const api = {
   checkEvidence: (ref: string) => request<EvidenceCheck>(`/api/evidence/${encodeURIComponent(ref)}`),
 
   ranger: () => request<RangerSummary>('/api/ranger'),
+
+  districtStates: () => request<{ name: string; districts: number }[]>('/api/districts/states'),
+  districts: (state: string) => request<DistrictSummary[]>(`/api/districts?state=${encodeURIComponent(state)}`),
+  autopilotPlan: (districtId: string) => request<AutopilotPlan>('/api/autopilot/plan', json({ districtId })),
+  autopilotStart: (districtId: string) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ districtId })),
   ackAlert: (id: string, by?: string) => request<AlertAck>(`/api/alerts/${id}/ack`, json({ by })),
 };
 

@@ -197,8 +197,10 @@ export function CitizenAuthCard({ compact, onDone }: { compact?: boolean; onDone
 export function CitizenButton({ onOpen }: { onOpen: () => void }) {
   const citizen = useCitizen();
   return (
-    <button className="chip hover:border-white/25" onClick={onOpen} title={citizen ? 'My reports' : 'Sign in to track your reports'}>
-      <UserRound size={11} className={citizen ? 'text-emerald-400' : ''} /> {citizen ? citizen.user.name.split(' ')[0] : 'Citizen sign-in'}
+    <button className="chip hover:border-white/25" onClick={onOpen} title={citizen ? 'My reports' : 'Sign in to track your reports'}
+      aria-label={citizen ? 'My reports' : 'Citizen sign-in'}>
+      {/* Icon only on phones: the header has no room for three labelled chips at 390 px */}
+      <UserRound size={11} className={citizen ? 'text-emerald-400' : ''} /> <span className="hidden sm:inline">{citizen ? citizen.user.name.split(' ')[0] : 'Citizen sign-in'}</span>
     </button>
   );
 }

@@ -105,7 +105,7 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
             )}
             {health?.features?.sim && (
               <button className="chip border-amber-400/40 text-amber-200 hover:border-amber-300" onClick={() => navigate('#/sim')} title="3D forest simulator — cut trees, then run a satellite pass through the real pipeline">
-                <FlaskConical size={11} /> Simulator
+                <FlaskConical size={11} /> <span className="hidden sm:inline">Simulator</span>
               </button>
             )}
             <CitizenButton onOpen={() => navigate('#/citizen')} />
@@ -117,7 +117,8 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
       <main className="on-forest max-w-[1440px] mx-auto px-4 md:px-6 py-6">
         <AnimatePresence mode="wait">
           <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
-            {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} onOpen={open} />}
+            {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} onOpen={open}
+              onOpenRegion={(id) => navigate(`#/app/region/${id}`)} />}
             {tab === 'region' && <RegionView onOpenArea={open} regionId={region} onSelectRegion={(id) => navigate(`#/app/region/${id}`)} />}
             {tab === 'boundaries' && <BoundaryView />}
             {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} />}
