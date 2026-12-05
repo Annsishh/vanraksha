@@ -7,7 +7,7 @@ import { ago, SEVERITY_COLOR } from './lib/alerts';
 import { StartScreen } from './components/StartScreen';
 import { AlertList } from './components/AlertList';
 import { AlertDetail } from './components/AlertDetail';
-import { SignInSheet } from './components/SignInSheet';
+import { OfficerSheet, SignInSheet } from './components/SignInSheet';
 import { QrReceive } from './components/QrReceive';
 import { QR_TRANSFER } from './lib/features';
 import { unpackAlert } from '../../backend/alert_link';
@@ -34,6 +34,7 @@ export default function App() {
   const [openId, setOpenId] = useState<string | null>(routeId());
   const [auth, setAuth] = useState<{ open: boolean; signedIn: boolean } | null>(null);
   const [signIn, setSignIn] = useState(false);
+  const [account, setAccount] = useState(false); // "Officer" chip → account sheet (sign out lives there)
   /** Airplane-mode transfer: scanning another phone's QR, and what came of it. */
   const [receiving, setReceiving] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string; alertId?: string } | null>(null);
@@ -113,7 +114,7 @@ export default function App() {
           </button>
         )}
         {auth && (
-          <button className="chip" onClick={() => (auth.open ? undefined : auth.signedIn ? (setSession(null), loadAuth()) : setSignIn(true))}
+          <button className="chip" onClick={() => (auth.open ? undefined : auth.signedIn ? setAccount(true) : setSignIn(true))}
             aria-label={auth.signedIn ? 'Officer signed in' : 'Officer sign-in'}>
             <ShieldCheck size={12} className={auth.signedIn ? 'text-emerald-400' : 'text-white/40'} />
             {auth.open ? 'Open' : auth.signedIn ? 'Officer' : 'Sign in'}
@@ -179,6 +180,7 @@ export default function App() {
       )}
 
       {signIn && <SignInSheet onClose={() => setSignIn(false)} onDone={() => { setSignIn(false); void loadAuth(); void field.flush(); }} />}
+      {account && <OfficerSheet onClose={() => setAccount(false)} onSignOut={() => { setSession(null); setAccount(false); void loadAuth(); }} />}
     </div>
   );
 }

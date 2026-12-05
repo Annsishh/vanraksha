@@ -1,6 +1,31 @@
 import { useState } from 'react';
-import { KeyRound, X } from 'lucide-react';
-import { api, setSession } from '../lib/api';
+import { KeyRound, LogOut, ShieldCheck, X } from 'lucide-react';
+import { api, getSession, setSession } from '../lib/api';
+
+/**
+ * Tapping the green "Officer" chip opens this instead of signing out at once:
+ * a single stray tap used to drop the ranger back to "Sign in".
+ */
+export function OfficerSheet({ onClose, onSignOut }: { onClose: () => void; onSignOut: () => void }) {
+  const until = getSession()?.expiresAt;
+  return (
+    <div className="fixed inset-0 z-40 bg-black/70 flex items-end" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Officer account"
+        className="w-full max-w-xl mx-auto rounded-t-3xl bg-[#0e1310] border-t border-white/10 p-5 pb-8 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldCheck size={18} className="text-emerald-400" />Signed in as officer</h2>
+          <button type="button" onClick={onClose} className="p-2 -mr-2 text-white/50" aria-label="Close"><X size={18} /></button>
+        </div>
+        <p className="text-sm text-white/55">
+          {until ? <>You stay signed in until <b className="text-white/80">{new Date(until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</b>. </> : null}
+          Field checks are sent with your officer sign-in.
+        </p>
+        <button className="btn-primary w-full" onClick={onClose}>Stay signed in</button>
+        <button className="btn-outline w-full text-red-200" onClick={onSignOut}><LogOut size={16} />Sign out</button>
+      </div>
+    </div>
+  );
+}
 
 /** Officer PIN → signed token (12 h), needed to send field checks when the server has OFFICER_PIN set. */
 export function SignInSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
