@@ -265,6 +265,8 @@ export function buildReportPdf(r: AreaRecord, generatedAt = new Date(), extras: 
     if (v) {
       row('Recorded verdict', `${v.verdict === 'confirmed' ? 'Confirmed on the ground' : v.verdict === 'false_alarm' ? 'False alarm' : 'Could not tell'}${v.by ? ` - ${v.by}` : ''} - ${v.at.replace('T', ' ').slice(0, 16)} UTC`);
       if (v.distanceM != null) row('Checked from', `${v.distanceM} m from the alert spot (phone GPS${v.accuracyM != null ? `, +/-${v.accuracyM} m` : ''})`);
+      // ASCII only: jsPDF's built-in fonts can't draw arrows or Indian scripts (CLAUDE.md)
+      if (v.relay) row('Relayed', `Phone-to-phone by QR with no network, from ${v.relay.from} (${v.relay.hops} hop(s)); fingerprint checked by the server: intact`);
       if (v.note) row('Field note', v.note);
     }
     ensure(34);

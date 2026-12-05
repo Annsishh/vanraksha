@@ -14,8 +14,11 @@ export function VerdictTag({ v }: { v: Verification }) {
   const m = VERDICT_UI[v.verdict];
   const Icon = m.icon;
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: m.color }} title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}`}>
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: m.color }}
+      title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}${v.relay ? ` · relayed phone-to-phone by QR from ${v.relay.from} (${v.relay.hops} hop(s)), fingerprint intact` : ''}`}>
       <Icon size={12} />{m.label}
+      {/* Checked on the ground with no network and passed on by QR (airplane mode) */}
+      {v.relay && <span className="font-normal text-white/55"> · relayed via {v.relay.from} · intact</span>}
     </span>
   );
 }

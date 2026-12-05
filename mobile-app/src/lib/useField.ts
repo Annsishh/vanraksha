@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createKV, type KV } from './kv';
 import { mergeAlerts, arrivedIds, applyVerification, type FieldAlert } from './alerts';
 import { enqueueCheck, flushOutbox, pendingChecks, failedChecks, type PendingCheck, type FlushResult } from './outbox';
-import { api, sendCheck, type AlertImages } from './api';
+import { api, sendCheck, sendRelay, type AlertImages } from './api';
+import { deviceLabel, enqueueRelay, flushRelays, markViaTransfer, pendingRelays, receivedAlert, viaTransferIds, type RelayItem } from './relay';
+import type { AlertPayload, CheckPayload, Envelope } from './transfer';
 import { useFieldStream, useOnline } from './live';
 import { alertRanger } from './notify';
 
@@ -28,6 +30,10 @@ export function useField(started: boolean) {
   const [seen, setSeen] = useState<Set<string>>(new Set());
   const [banner, setBanner] = useState<FieldAlert | null>(null);
   const [savedImages, setSavedImages] = useState<Set<string>>(new Set());
+  /** Field checks received by QR, waiting to be uploaded from this phone. */
+  const [relays, setRelays] = useState<RelayItem[]>([]);
+  /** Alerts that reached this phone by airplane-mode transfer. */
+  const [via, setVia] = useState<Set<string>>(new Set());
 
   const alertsRef = useRef(alerts);
   const startedRef = useRef(started);
@@ -50,6 +56,8 @@ export function useField(started: boolean) {
       setSavedImages(new Set(withImages ?? []));
       setPending(await pendingChecks(kv));
       setFailed(await failedChecks(kv));
+      setRelays(await pendingRelays(kv));
+      setVia(new Set(await viaTransferIds(kv)));
       setPersistent(persistent);
       setKv(kv);
       // Ask the browser not to evict our data under storage pressure
@@ -135,8 +143,23 @@ export function useField(started: boolean) {
     }
   }, [kv, commit, announce, prefetchImages]);
 
+  /** Uploads field checks other phones passed to this one by QR. */
+  const flushRelaysNow = useCallback(async () => {
+    if (!kv) return;
+    const r = await flushRelays(kv, (item) => sendRelay(item, deviceLabel()));
+    setRelays(r.remaining);
+    if (r.sent.length) {
+      let next = alertsRef.current;
+      for (const { envelope: e } of r.sent) {
+        next = applyVerification(next, { targetId: e.payload.alertId, verdict: e.payload.verdict, at: e.payload.at, note: e.payload.note, by: e.payload.by });
+      }
+      await commit(next);
+    }
+  }, [kv, commit]);
+
   const flush = useCallback(async (): Promise<FlushResult | null> => {
     if (!kv) return null;
+    void flushRelaysNow();
     const r = await flushOutbox(kv, sendCheck);
     setPending(r.remaining);
     setFailed(await failedChecks(kv));
@@ -147,6 +170,32 @@ export function useField(started: boolean) {
     }
     return r;
   }, [kv, commit]);
+
+  /**
+   * A packet read from another phone's QR code. An alert joins the feed; a
+   * field check waits in the relay outbox and goes up when there is signal.
+   * A packet that no longer matches its fingerprint is refused.
+   */
+  const receivePacket = useCallback(async (env: Envelope, intact: boolean): Promise<{ ok: boolean; message: string; alertId?: string }> => {
+    if (!kv) return { ok: false, message: 'Storage is not ready yet' };
+    if (!intact) return { ok: false, message: 'Altered in transit — this packet does not match its fingerprint and was not saved.' };
+    if (env.kind === 'alert') {
+      const a = receivedAlert(env as Envelope<AlertPayload>);
+      await commit(mergeAlerts(alertsRef.current, [a]));
+      await markViaTransfer(kv, a.id);
+      setVia((s) => new Set(s).add(a.id));
+      return { ok: true, message: `Alert received from ${env.from}: ${a.title}`, alertId: a.id };
+    }
+    await enqueueRelay(kv, env as Envelope<CheckPayload>);
+    setRelays(await pendingRelays(kv));
+    const online = navigator.onLine;
+    if (online) void flushRelaysNow();
+    return {
+      ok: true,
+      message: `Field check from ${env.from} received — ${online ? 'uploading it to the control room now.' : 'it will be uploaded as soon as this phone has signal.'}`,
+      alertId: (env.payload as CheckPayload).alertId,
+    };
+  }, [kv, commit, flushRelaysNow]);
 
   const submitCheck = useCallback(async (check: Parameters<typeof enqueueCheck>[1]) => {
     if (!kv) throw new Error('Storage is not ready yet');
@@ -190,8 +239,8 @@ export function useField(started: boolean) {
 
   return {
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
-    connected, online,
-    refresh, flush, submitCheck, getImages, markSeen,
+    connected, online, relays, via,
+    refresh, flush, submitCheck, getImages, markSeen, receivePacket,
     dismissBanner: () => setBanner(null),
   };
 }

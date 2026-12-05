@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BellRing, CloudOff, Leaf, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
+import { BellRing, CloudOff, Leaf, QrCode, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
 import { useField } from './lib/useField';
 import { useGeolocation, useHeading } from './lib/device';
 import { api, getSession, setSession } from './lib/api';
@@ -8,6 +8,7 @@ import { StartScreen } from './components/StartScreen';
 import { AlertList } from './components/AlertList';
 import { AlertDetail } from './components/AlertDetail';
 import { SignInSheet } from './components/SignInSheet';
+import { QrReceive } from './components/QrReceive';
 import { ForestBackdrop } from '../../src/components/ForestBackdrop';
 
 const STARTED_KEY = 'canopywatch.field.started';
@@ -24,6 +25,9 @@ export default function App() {
   const [openId, setOpenId] = useState<string | null>(routeId());
   const [auth, setAuth] = useState<{ open: boolean; signedIn: boolean } | null>(null);
   const [signIn, setSignIn] = useState(false);
+  /** Airplane-mode transfer: scanning another phone's QR, and what came of it. */
+  const [receiving, setReceiving] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; message: string; alertId?: string } | null>(null);
   const { fix, error: gpsError } = useGeolocation(started);
   const heading = useHeading(started);
 
@@ -74,7 +78,10 @@ export default function App() {
           <p className="text-sm font-semibold leading-tight">VanRakshak Field</p>
           <StatusLine status={status} lastSync={field.lastSync} />
         </div>
-        {field.pending.length > 0 && <span className="chip border-amber-400/30 text-amber-200">{field.pending.length} to send</span>}
+        {field.pending.length + field.relays.length > 0 && <span className="chip border-amber-400/30 text-amber-200">{field.pending.length + field.relays.length} to send</span>}
+        <button className="chip" onClick={() => { setNotice(null); setReceiving(true); }} aria-label="Receive an alert or a check from another phone by QR">
+          <QrCode size={12} className="text-emerald-300" />Receive
+        </button>
         {auth && (
           <button className="chip" onClick={() => (auth.open ? undefined : auth.signedIn ? (setSession(null), loadAuth()) : setSignIn(true))}
             aria-label={auth.signedIn ? 'Officer signed in' : 'Officer sign-in'}>
@@ -103,6 +110,16 @@ export default function App() {
         </button>
       )}
 
+      {notice && (
+        <div className={`mx-4 mt-3 rounded-xl border px-3 py-2.5 text-sm flex gap-2 items-start ${notice.ok ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100' : 'border-red-400/40 bg-red-500/10 text-red-100'}`}>
+          <span className="flex-1">{notice.message}</span>
+          {notice.ok && notice.alertId && field.alerts.some((a) => a.id === notice.alertId) && openId !== notice.alertId && (
+            <button className="underline shrink-0" onClick={() => open(notice.alertId!)}>Open</button>
+          )}
+          <button onClick={() => setNotice(null)} aria-label="Dismiss" className="shrink-0"><X size={14} /></button>
+        </div>
+      )}
+
       <main className="flex-1 px-4 py-4">
         {selected
           ? <AlertDetail alert={selected} field={field} fix={fix} gpsError={gpsError} heading={heading} onBack={back}
@@ -114,9 +131,15 @@ export default function App() {
 
       <footer className="px-4 pb-4 pt-2 text-[11px] text-white/35 text-center">
         {field.alerts.length} alerts · {field.savedImages.size} with images saved on this phone
+        {field.relays.length > 0 && ` · ${field.relays.length} relayed check(s) waiting for signal`}
         {!field.persistent && field.ready && ' · offline storage unavailable in this browser mode'}
         {field.syncError && field.online && <span className="block text-amber-300/70">Sync: {field.syncError}</span>}
       </footer>
+
+      {receiving && (
+        <QrReceive onClose={() => setReceiving(false)}
+          onDone={(env, intact) => { setReceiving(false); void field.receivePacket(env, intact).then(setNotice); }} />
+      )}
 
       {signIn && <SignInSheet onClose={() => setSignIn(false)} onDone={() => { setSignIn(false); void loadAuth(); void field.flush(); }} />}
     </div>

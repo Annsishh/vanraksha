@@ -1,5 +1,6 @@
 import type { FieldAlert } from './alerts';
 import { classifyStatus, type PendingCheck, type SendResult } from './outbox';
+import { classifyRelayStatus, type RelayItem, type RelayResult } from './relay';
 
 // API client for the phone. Same server and endpoints as the website. The
 // officer token (from the PIN) is kept on the phone until it expires.
@@ -60,4 +61,20 @@ export async function sendCheck(c: PendingCheck): Promise<SendResult> {
   let error: string | undefined;
   try { error = (await res.json())?.error; } catch { /* empty body */ }
   return classifyStatus(res.status, error);
+}
+
+/** Uploads a field check that reached this phone by QR (airplane-mode transfer). */
+export async function sendRelay(item: RelayItem, uploadedBy: string): Promise<RelayResult> {
+  const res = await fetch('/api/field/transfer', {
+    ...post({ envelope: item.envelope, uploadedBy }),
+    headers: { 'Content-Type': 'application/json', ...authHeader() },
+    signal: timeout(20000),
+  });
+  let error: string | undefined;
+  let json = true;
+  try { error = (await res.json())?.error; } catch { json = false; }
+  // An HTML 404 means the server predates relayed checks (e.g. an older copy on another PC):
+  // keep the check and retry later instead of dropping it as "alert not found"
+  if (res.status === 404 && !json) return { ok: false, retry: true, error: 'This server does not accept relayed checks yet — it will be retried' };
+  return classifyRelayStatus(res.status, error);
 }

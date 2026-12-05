@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowUp, CheckCircle2, Copy, ExternalLink, HelpCircle, Map as MapIcon, MapPin, RadioTower, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, ArrowUp, CheckCircle2, Copy, ExternalLink, HelpCircle, Map as MapIcon, MapPin, Plane, QrCode, RadioTower, Send, XCircle } from 'lucide-react';
 import { ago, SEVERITY_COLOR, TYPE_LABEL, type FieldAlert } from '../lib/alerts';
 import { bearingDeg, compassPoint, distanceM, formatCoords, formatDistance, mapsLinks, relativeBearing } from '../lib/geo';
 import type { FieldState } from '../lib/useField';
@@ -7,6 +7,11 @@ import type { Fix } from '../lib/device';
 import { requestCompass } from '../lib/device';
 import type { AlertImages } from '../lib/api';
 import type { Verdict } from '../lib/outbox';
+import type { Envelope } from '../lib/transfer';
+import { alertEnvelope, checkEnvelope, deviceLabel, NAME_KEY } from '../lib/relay';
+import { QrPass } from './QrPass';
+
+type Passing = { env: Envelope; title: string; subtitle?: string };
 
 interface Props {
   alert: FieldAlert; field: FieldState; fix: Fix | null; gpsError: string | null; heading: number | null;
@@ -15,6 +20,8 @@ interface Props {
 
 export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, needSignIn, onSignIn }: Props) {
   const color = SEVERITY_COLOR[a.severity] ?? '#9c9c9c';
+  /** Airplane-mode transfer: the packet being shown as an animated QR code. */
+  const [passing, setPassing] = useState<Passing | null>(null);
   return (
     <div className="space-y-4 pb-6">
       <button onClick={onBack} className="flex items-center gap-1.5 text-sm text-white/60 -ml-1 py-1"><ArrowLeft size={16} />All alerts</button>
@@ -31,11 +38,18 @@ export function AlertDetail({ alert: a, field, fix, gpsError, heading, onBack, n
               “{a.dispatch.note}”{a.dispatch.by && <span className="block text-xs text-white/45 mt-1">— {a.dispatch.by}, control room</span>}
             </blockquote>
           : <p className="text-sm text-white/70 leading-relaxed">{a.message}</p>}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button className="btn-outline py-1.5 px-3 text-xs" onClick={() => setPassing({ env: alertEnvelope(a, deviceLabel()), title: 'Pass on this alert', subtitle: a.title })}>
+            <QrCode size={14} />Pass on (QR) — no signal needed
+          </button>
+          {field.via.has(a.id) && <span className="chip"><Plane size={11} />via airplane transfer</span>}
+        </div>
       </section>
 
       <Navigator alert={a} fix={fix} gpsError={gpsError} heading={heading} />
       <SatelliteImages alert={a} field={field} />
-      <FieldCheck alert={a} field={field} fix={fix} needSignIn={needSignIn} onSignIn={onSignIn} />
+      <FieldCheck alert={a} field={field} fix={fix} needSignIn={needSignIn} onSignIn={onSignIn} onPass={setPassing} />
+      {passing && <QrPass envelope={passing.env} title={passing.title} subtitle={passing.subtitle} onClose={() => setPassing(null)} />}
     </div>
   );
 }
@@ -133,9 +147,9 @@ const VERDICTS: { v: Verdict; label: string; color: string; icon: typeof CheckCi
   { v: 'false_alarm', label: 'False alarm', color: '#f18a59', icon: XCircle },
   { v: 'unsure', label: 'Could not tell', color: '#9c9c9c', icon: HelpCircle },
 ];
-const NAME_KEY = 'canopywatch.field.name';
-
-function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn }: { alert: FieldAlert; field: FieldState; fix: Fix | null; needSignIn: boolean; onSignIn: () => void }) {
+function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
+  alert: FieldAlert; field: FieldState; fix: Fix | null; needSignIn: boolean; onSignIn: () => void; onPass: (p: Passing) => void;
+}) {
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [note, setNote] = useState('');
   const [name, setName] = useState(() => { try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; } });
@@ -143,6 +157,8 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn }: { alert: Fie
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [editing, setEditing] = useState(false);
   const waiting = field.pending.find((p) => p.alertId === a.id);
+  /** Checks other phones passed to this one by QR, not uploaded yet. */
+  const relayed = field.relays.filter((r) => r.envelope.payload.alertId === a.id);
   const v = a.verification;
 
   if (v && !editing && !waiting) {
@@ -154,6 +170,7 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn }: { alert: Fie
           Checked {ago(v.at)}{v.by ? ` by ${v.by}` : ''}{v.distanceM != null ? ` · ${formatDistance(v.distanceM)} from the spot` : ''}
         </p>
         {v.note && <p className="text-sm text-white/75">“{v.note}”</p>}
+        {v.relay && <p className="text-xs text-white/50 flex items-center gap-1"><Plane size={11} />Relayed by QR from {v.relay.from} · {v.relay.hops} hop{v.relay.hops === 1 ? '' : 's'} · arrived intact</p>}
         <button className="text-xs text-white/50 underline" onClick={() => setEditing(true)}>Update this check</button>
       </section>
     );
@@ -183,10 +200,20 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn }: { alert: Fie
     <section className="card p-4 space-y-3">
       <h2 className="text-sm font-semibold">Field check</h2>
       {waiting && (
-        <p className="rounded-lg bg-amber-400/10 border border-amber-400/20 px-3 py-2 text-xs text-amber-200">
-          A check is saved on this phone and waiting for signal{waiting.lastError ? ` (${waiting.lastError})` : ''}. Submitting again replaces it.
-        </p>
+        <div className="rounded-lg bg-amber-400/10 border border-amber-400/20 px-3 py-2 text-xs text-amber-200 space-y-2">
+          <p>A check is saved on this phone and waiting for signal{waiting.lastError ? ` (${waiting.lastError})` : ''}. Submitting again replaces it.</p>
+          <button className="btn-outline w-full py-1.5 text-xs text-white"
+            onClick={() => onPass({ env: checkEnvelope(waiting, deviceLabel()), title: 'Pass this check on', subtitle: 'The phone that reaches signal first uploads it' })}>
+            <QrCode size={14} />Pass this check on (QR) to a phone that may get signal sooner
+          </button>
+        </div>
       )}
+      {relayed.map((r) => (
+        <p key={r.envelope.id} className="rounded-lg bg-sky-400/10 border border-sky-400/20 px-3 py-2 text-xs text-sky-100 flex gap-1.5">
+          <Plane size={12} className="shrink-0 mt-0.5" />
+          <span>Check from {r.envelope.payload.by ?? r.envelope.from} ({r.envelope.payload.verdict.replace('_', ' ')}) received by QR — uploads as soon as this phone has signal{r.lastError ? ` (${r.lastError})` : ''}.</span>
+        </p>
+      ))}
       <div className="grid gap-2">
         {VERDICTS.map((x) => (
           <button key={x.v} onClick={() => setVerdict(x.v)}

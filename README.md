@@ -82,6 +82,11 @@ Rangers install a phone app (a PWA, so no app store). An officer can send a spot
 - **Live:** the website button publishes a `field_check` alert to Kafka. The notifier deduplicates it in Redis and sends Telegram/SMS if configured. Redis pub/sub then pushes it to every phone over `/api/stream`.
 - **On the phone:** a banner, alarm sound, vibration and a system notification. Each alert shows GPS distance and a compass arrow to the spot, Google Maps / offline map-app links, and the before/after satellite images.
 - **Offline:** the app opens with no signal from its service-worker cache. Alerts and images are kept in IndexedDB. Field checks (verdict, note, GPS position) wait in an outbox and are sent on their own when signal returns. The server stores how far from the spot each check was made.
+- **Airplane mode (no network at all):** any alert, or a field check waiting for signal, can be passed to another phone as an animated QR code (**Pass on (QR)** → **Receive** on the other phone).
+  - The packet carries a SHA-256 fingerprint of its contents. The phone refuses one that was altered, and the server re-checks it independently.
+  - A received check waits on that phone and is uploaded by whichever phone gets signal first (`POST /api/field/transfer`). Replays are rejected.
+  - The dashboard shows it as "relayed via … · intact".
+  - The camera needs the HTTPS link (cloudflared).
 - **On a phone:** same Wi-Fi → scan the QR code on the dashboard. For GPS, notifications and install, use HTTPS: `cloudflared tunnel --url http://localhost:3000` and set `PUBLIC_URL` to the tunnel address.
 
 Plan, phases and how it was verified: [`mobile-app/IMPLEMENTATION_PLAN.md`](mobile-app/IMPLEMENTATION_PLAN.md).
@@ -246,6 +251,7 @@ Open data and libraries added for HackBites (the rulebook asks us to tell the ju
 | [geoBoundaries](https://www.geoboundaries.org) IND ADM2, 2021 (source: [LGD](https://lgdirectory.gov.in) via Pathways Data) | Autopilot district outlines (`backend/data/districts/`, built by `scripts/build_districts.ts`) | ODbL 1.0 |
 | geoBoundaries IND ADM1 (source: [DataMeet](https://github.com/datameet/maps)) | Assigning districts to states | CC BY 2.5 IN |
 | [ESA WorldCover](https://esa-worldcover.org) 2021 (via Microsoft Planetary Computer) | Autopilot forest mask; cropland filter | CC BY 4.0 |
+| [jsQR](https://github.com/cozmo/jsQR) | Reading animated QR codes with the phone camera (bundled, works offline) | Apache 2.0 |
 
 District boundaries are indicative. They're for choosing what to monitor, not for legal purposes.
 
