@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './backend/app';
+import { makeAssistantModel } from './backend/assistant/model';
 import { processMonitoringJob, runJobOnce, JOB_CLAIM_TTL_SECONDS, type MonitoringJob } from './backend/pipeline';
 import {
   DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS, consumerLag,
@@ -163,8 +164,11 @@ async function startServer() {
   ];
   if (SIM_ENABLED) console.log('[Sim] Forest simulator enabled — simulated alerts go to the real channels, labelled [SIMULATION]');
 
+  const assistantModel = makeAssistantModel();
+  console.log(assistantModel ? '[Assistant] Gemini assistant enabled' : '[Assistant] Off — set a real GEMINI_API_KEY in .env to enable the chat assistant');
   const app = createApp({
     store,
+    assistant: { model: assistantModel },
     routes,
     producer,
     regionTopic: REGION_TOPIC,
