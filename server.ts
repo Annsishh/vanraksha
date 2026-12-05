@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './backend/app';
-import { processMonitoringJob, runJobOnce, type MonitoringJob } from './backend/pipeline';
+import { processMonitoringJob, runJobOnce, JOB_CLAIM_TTL_SECONDS, type MonitoringJob } from './backend/pipeline';
 import {
   DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS, consumerLag,
   type TopicLag,
@@ -20,6 +20,7 @@ import { simRoutes } from './backend/sim/routes';
 import { fetchRealTile } from './backend/sim/real_tile';
 import { autopilotRoutes } from './backend/autopilot/routes';
 import { fetchWorldCoverRasters } from './backend/autopilot/plan';
+import { autopilotSweep, searchNewImages, AUTOPILOT_CHECK_MINUTES } from './backend/autopilot/watch';
 import { transferRoutes } from './backend/field_transfer';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
@@ -66,6 +67,8 @@ async function startServer() {
 
   // Region workers: screen tiles in parallel (one per partition); flagged tiles → full scan jobs
   await regionWorker.onMessage(async (job) => {
+    // At-least-once delivery: run each tile job once (Autopilot re-screen ids are deterministic)
+    if (job?.jobId && !(await store.claimJob(job.jobId, JOB_CLAIM_TTL_SECONDS))) return;
     await processRegionTile(job, {
       store,
       screen: {
@@ -100,6 +103,13 @@ async function startServer() {
   startScheduler({
     escalate: () => escalationSweep({ store, notify: bot ? (a, min) => bot.sendEscalation(a, min) : undefined, voice }),
     rescan: () => rescanSweep({ store, enqueue: (job) => producer.send(job) }),
+    ...(AUTOPILOT_ENABLED ? {
+      autopilot: () => autopilotSweep({
+        store, search: (bounds, since) => searchNewImages(bounds, since, http),
+        enqueue: (job) => producer.send(job, REGION_TOPIC),
+      }),
+      autopilotIntervalMinutes: AUTOPILOT_CHECK_MINUTES,
+    } : {}),
     fires: () => fireSweep({
       store,
       getFires: (coords) => getFireHotspots(coords),
@@ -139,6 +149,7 @@ async function startServer() {
     transferRoutes({ store }),
     ...(AUTOPILOT_ENABLED ? [autopilotRoutes({
       store, producer, regionTopic: REGION_TOPIC, fetchRasters: (bbox) => fetchWorldCoverRasters(bbox, http),
+      searchImages: (bounds, since) => searchNewImages(bounds, since, http),
     })] : []),
     ...(SIM_ENABLED ? [simRoutes({
     store,

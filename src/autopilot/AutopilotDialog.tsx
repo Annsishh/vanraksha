@@ -19,6 +19,8 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
   const [planning, setPlanning] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Autopilot ON: re-screen the district whenever a new Sentinel-2 image covers it. */
+  const [keepWatching, setKeepWatching] = useState(true);
 
   useEffect(() => {
     api.districtStates().then((s) => { setStates(s); if (s.length) setState(s[0].name); }).catch((e) => setError(e.message));
@@ -51,7 +53,7 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
     if (!picked) return;
     setStarting(true); setError(null);
     try {
-      const { region } = await api.autopilotStart(picked.id);
+      const { region } = await api.autopilotStart(picked.id, keepWatching);
       onStarted(region.id);
     } catch (e) {
       const msg = (e as Error).message;
@@ -122,6 +124,10 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
               </div>
             )}
             {error && <p className="text-sm text-red-300 flex gap-1.5"><ShieldAlert size={15} className="shrink-0 mt-0.5" />{error}</p>}
+            <label className="flex items-start gap-2 text-sm text-white/75 cursor-pointer">
+              <input type="checkbox" className="accent-emerald-500 mt-1" checked={keepWatching} onChange={(e) => setKeepWatching(e.target.checked)} />
+              <span><b>Keep watching (Autopilot ON)</b> — screen the district again whenever a new Sentinel-2 image covers it (checked every hour, only the tiles under the new image).</span>
+            </label>
             <div className="flex justify-end gap-2 pt-1">
               <button className="btn-secondary" onClick={onClose}>Cancel</button>
               <button className="btn-primary px-4" disabled={!plan || starting} onClick={start}>

@@ -6,6 +6,8 @@ import { newJobId } from '../pipeline';
 import { regionProgress, tileAoiId, REGION_TILE_KM, type Region, type RegionTile, type RegionTileJob } from '../regions';
 import { getDistrict, listStates, searchDistricts, type District } from './districts';
 import { AUTOPILOT_MAX_TILES, AUTOPILOT_MIN_FOREST, planDistrict, type CoverRaster, type DistrictPlan } from './plan';
+import { AUTOPILOT_CHECK_MINUTES, autopilotSweep, type ImageItem } from './watch';
+import type { RegionBounds } from '../regions';
 
 // ---------------------------------------------------------------------------
 // Autopilot API (AUTOPILOT_ENABLED, on by default).
@@ -32,6 +34,8 @@ export interface AutopilotRouteDeps {
   regionTopic?: string;
   /** Coarse land cover for the forest mask (ESA WorldCover in production). */
   fetchRasters?: (area: BBox) => Promise<CoverRaster[]>;
+  /** New Sentinel-2 images over a district (Autopilot ON / Run now). */
+  searchImages?: (bounds: RegionBounds, since: string) => Promise<ImageItem[]>;
   now?: () => Date;
   newId?: () => string;
 }
@@ -140,7 +144,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
         district: districtInfo(d), outline: d.rings, maxPromotions: AUTOPILOT_MAX_PROMOTIONS,
         autopilot: {
           totalTiles: p.totalTiles, forestTiles: p.forestTiles, areaSqKm: Math.round(p.areaSqKm), minForest: p.minForest,
-          landcover: p.landcover, keepWatching: req.body?.keepWatching === true,
+          landcover: p.landcover, keepWatching: req.body?.keepWatching !== false, // Autopilot ON unless asked not to
         },
       };
       try {
@@ -173,6 +177,34 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
       } catch (err) {
         res.status(503).json({ error: (err as Error).message });
       }
+    });
+
+    /** Autopilot ON/OFF for a run: {keepWatching}. */
+    r.patch('/api/autopilot/:id', officer, async (req, res) => {
+      try {
+        const region = await deps.store.getRegion(req.params.id);
+        if (!region?.autopilot) { res.status(404).json({ error: 'Not found' }); return; }
+        if (typeof req.body?.keepWatching !== 'boolean') { res.status(400).json({ error: 'keepWatching must be true or false' }); return; }
+        const updated = { ...region, autopilot: { ...region.autopilot, keepWatching: req.body.keepWatching } };
+        await deps.store.saveRegion(updated);
+        res.json({ keepWatching: updated.autopilot.keepWatching, checkEveryMinutes: AUTOPILOT_CHECK_MINUTES });
+      } catch (err) { res.status(503).json({ error: (err as Error).message }); }
+    });
+
+    /** "Run now": look for new images over this district at once. */
+    r.post('/api/autopilot/:id/check', officer, async (req, res) => {
+      if (!deps.searchImages) { res.status(503).json({ error: 'Image search is not configured' }); return; }
+      try {
+        const region = await deps.store.getRegion(req.params.id);
+        if (!region?.autopilot) { res.status(404).json({ error: 'Not found' }); return; }
+        const out = await autopilotSweep({
+          store: deps.store, search: deps.searchImages, now,
+          enqueue: (job) => deps.producer.send(job, deps.regionTopic ?? 'region-tile-jobs'),
+          regionId: region.id, force: true,
+        });
+        if (!out.checked) { res.status(409).json({ error: 'The run is still screening — try again when it has finished' }); return; }
+        res.json(out.runs[0]);
+      } catch (err) { res.status(503).json({ error: (err as Error).message }); }
     });
 
     r.get('/api/autopilot/:id', async (req, res) => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bot, ExternalLink, Loader2, MapPinned } from 'lucide-react';
+import { AlertTriangle, Bot, ExternalLink, Loader2, MapPinned, Power, RefreshCw } from 'lucide-react';
 import { api, type AutopilotStatus, type WatchEntry } from '../lib/api';
 import { useLiveEvent } from '../lib/live';
 import { MapView, aoiBounds, type MapRect } from '../components/MapView';
@@ -19,6 +19,8 @@ export function AutopilotView({ runId, onOpenArea }: { runId: string; onOpenArea
   const [outline, setOutline] = useState<[number, number][][] | null>(null);
   const [watches, setWatches] = useState<Map<string, WatchEntry>>(new Map());
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = () => api.autopilotStatus(runId).then((s) => { setStatus(s); setError(null); }).catch((e) => setError(e.message));
@@ -57,6 +59,24 @@ export function AutopilotView({ runId, onOpenArea }: { runId: string; onOpenArea
   if (!status) return <p className="text-sm text-white/60 flex items-center gap-2"><Loader2 size={15} className="animate-spin" />Loading the Autopilot run…</p>;
 
   const { region: r, progress: p } = status;
+  const ap = r.autopilot;
+  const nextCheckMin = ap?.lastCheckAt ? Math.max(1, Math.round((Date.parse(ap.lastCheckAt) + 60 * 60e3 - Date.now()) / 60e3)) : null;
+  const toggle = async () => {
+    if (!ap) return;
+    setBusy(true); setNotice(null);
+    try { await api.autopilotSetWatching(r.id, !ap.keepWatching); await load(); }
+    catch (e) { setNotice((e as Error).message); } finally { setBusy(false); }
+  };
+  const runNow = async () => {
+    setBusy(true); setNotice(null);
+    try {
+      const out = await api.autopilotCheckNow(r.id);
+      setNotice(out.images
+        ? `${out.images} new Sentinel-2 image${out.images > 1 ? 's' : ''} → ${out.tilesQueued} tile${out.tilesQueued === 1 ? '' : 's'} screened again`
+        : `No new image since ${ap?.lastSeen ? ap.lastSeen.slice(0, 10) : 'the run started'}`);
+      await load();
+    } catch (e) { setNotice((e as Error).message); } finally { setBusy(false); }
+  };
   const fit = outline ? outlineBounds(outline) : [[r.bounds.south, r.bounds.west], [r.bounds.north, r.bounds.east]] as [[number, number], [number, number]];
   const eta = etaMinutes(r.createdAt, p.total, p.queued);
   const flagged = status.tiles.filter((t) => t.flagged).sort((a, b) => (b.lossHa ?? 0) - (a.lossHa ?? 0));
@@ -82,6 +102,24 @@ export function AutopilotView({ runId, onOpenArea }: { runId: string; onOpenArea
             : <span className="text-emerald-200">Screened — the biggest losses got full scans</span>}
           {r.autopilot && <span className="block text-white/40">Forest mask: {r.autopilot.landcover}</span>}
         </div>
+        {ap && (
+          <div className="w-full flex flex-wrap items-center gap-2 pt-1 border-t border-white/5">
+            <span className={`chip ${ap.keepWatching ? 'border-emerald-400/40 text-emerald-200' : 'text-white/55'}`}>
+              <Power size={11} />Autopilot {ap.keepWatching ? 'ON' : 'OFF'}
+            </span>
+            <span className="text-xs text-white/55">
+              {ap.lastSeen ? `last image ${ap.lastSeen.slice(0, 10)}` : 'no new image yet'}
+              {ap.keepWatching && ` · next check ${nextCheckMin != null ? `in ${nextCheckMin} min` : 'within the hour'}`}
+            </span>
+            <div className="ml-auto flex gap-2">
+              <button className="btn-secondary py-1.5 text-xs" disabled={busy || p.queued > 0} onClick={runNow} title="Look for new Sentinel-2 images over the district now">
+                <RefreshCw size={13} className={busy ? 'animate-spin' : ''} />Run now
+              </button>
+              <button className="btn-secondary py-1.5 text-xs" disabled={busy} onClick={toggle}>{ap.keepWatching ? 'Turn Autopilot off' : 'Turn Autopilot on'}</button>
+            </div>
+            {notice && <p className="w-full text-xs text-amber-100">{notice}</p>}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">

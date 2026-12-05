@@ -45,8 +45,12 @@ export interface Region {
   outline?: Ring[];
   /** Full scans this region may start (defaults to MAX_REGION_PROMOTIONS). */
   maxPromotions?: number;
-  /** Autopilot plan facts, shown with the run. */
-  autopilot?: { totalTiles: number; forestTiles: number; areaSqKm: number; minForest: number; landcover: string; keepWatching: boolean };
+  /** Autopilot plan facts, shown with the run; with keepWatching ("Autopilot ON") new images re-screen it. */
+  autopilot?: {
+    totalTiles: number; forestTiles: number; areaSqKm: number; minForest: number; landcover: string; keepWatching: boolean;
+    /** Newest Sentinel-2 image already handled, and when Autopilot last looked. */
+    lastSeen?: string; lastCheckAt?: string;
+  };
 }
 
 export type TileStatus = 'queued' | 'done' | 'no_data' | 'failed';
@@ -81,7 +85,14 @@ const FOREST_MASK_PX = 13;
 
 export interface RegionTileImages { trueColor?: string | null; changeMap?: string | null; }
 
-export interface RegionTileJob { kind: 'region_tile'; aoi_id: string; regionId: string; index: number; jobId: string; }
+export interface RegionTileJob {
+  kind: 'region_tile'; aoi_id: string; regionId: string; index: number; jobId: string;
+  /** Autopilot ON: screened again because a new image covers the tile (promote at once, not counted as a first screening). */
+  rescreen?: boolean;
+}
+
+/** Full scans one new image may start in an Autopilot district. */
+export const RESCREEN_PROMOTIONS = Number(process.env.AUTOPILOT_RESCREEN_PROMOTIONS) || 10;
 
 export interface RegionProgress { total: number; done: number; queued: number; noData: number; failed: number; flagged: number; lostSqKm: number; }
 
@@ -255,6 +266,14 @@ export async function processRegionTile(job: RegionTileJob, deps: TileDeps): Pro
       ? await promoteTile(region, result, deps, now)
       : { ...result, reason: `Not auto-scanned: region limit of ${maxPromotions} full scans reached` };
   }
+  // Autopilot ON: a fresh image flagged this tile — scan it now (capped per image)
+  if (result.flagged && district && job.rescreen && !result.aoi_id) {
+    const image = job.jobId.split(':').slice(0, 3).join(':');
+    const n = await deps.store.incrRegionPromotions(image);
+    result = n <= RESCREEN_PROMOTIONS
+      ? await promoteTile(region, result, deps, now)
+      : { ...result, reason: `Not auto-scanned: ${RESCREEN_PROMOTIONS} full scans already started for this image` };
+  }
 
   // District runs screen up to 1500 tiles: keep thumbnails only where someone will look (flagged tiles)
   const keepImages = region.kind !== 'district' || !!result.flagged;
@@ -263,7 +282,7 @@ export async function processRegionTile(job: RegionTileJob, deps: TileDeps): Pro
     (result.lostSqKm != null ? `, ${(result.lostSqKm * 100).toFixed(2)} ha lost` : '') + (result.aoi_id ? ' → full scan' : ''));
 
   // Autopilot: count each tile once (Kafka may redeliver); the last one starts the promotions
-  if (district && existing.status === 'queued' && (await deps.store.incrRegionDone(region.id)) >= region.tileCount) {
+  if (district && !job.rescreen && existing.status === 'queued' && (await deps.store.incrRegionDone(region.id)) >= region.tileCount) {
     await finalizeDistrict(region, deps, now);
   }
   return result;

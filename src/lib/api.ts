@@ -165,7 +165,10 @@ export const api = {
   districtStates: () => request<{ name: string; districts: number }[]>('/api/districts/states'),
   districts: (state: string) => request<DistrictSummary[]>(`/api/districts?state=${encodeURIComponent(state)}`),
   autopilotPlan: (districtId: string) => request<AutopilotPlan>('/api/autopilot/plan', json({ districtId })),
-  autopilotStart: (districtId: string) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ districtId })),
+  autopilotStart: (districtId: string, keepWatching = true) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ districtId, keepWatching })),
+  autopilotSetWatching: (id: string, keepWatching: boolean) =>
+    request<{ keepWatching: boolean; checkEveryMinutes: number }>(`/api/autopilot/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepWatching }) }),
+  autopilotCheckNow: (id: string) => request<{ regionId: string; images: number; tilesQueued: number; lastSeen?: string }>(`/api/autopilot/${encodeURIComponent(id)}/check`, json({})),
   autopilotRuns: () => request<{ region: Region; progress: RegionProgress; fullScans: number }[]>('/api/autopilot'),
   autopilotStatus: (id: string) => request<AutopilotStatus>(`/api/autopilot/${encodeURIComponent(id)}`),
   ackAlert: (id: string, by?: string) => request<AlertAck>(`/api/alerts/${id}/ack`, json({ by })),
