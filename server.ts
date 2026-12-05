@@ -4,6 +4,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './backend/app';
 import { makeAssistantModel } from './backend/assistant/model';
+import { connectArchive, durable, syncOnStart } from './backend/db/durable_store';
 import { processMonitoringJob, runJobOnce, JOB_CLAIM_TTL_SECONDS, type MonitoringJob } from './backend/pipeline';
 import {
   DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS, consumerLag,
@@ -45,7 +46,19 @@ async function startServer() {
   const auth = authConfig();
   if (!auth.pin) console.warn('[Auth] OFFICER_PIN not set — officer-only actions are open to everyone (development mode)');
 
-  const store = new RedisWatcherState();
+  const redisStore = new RedisWatcherState();
+  // Postgres keeps a durable copy of every important write; Redis stays the hot store and is read as before
+  const archive = await connectArchive();
+  if (archive) {
+    try {
+      const sync = await syncOnStart(redisStore, archive);
+      if (sync.action === 'restored') console.log(`[Postgres] Redis was empty — restored ${sync.watches} watches, ${sync.alerts} alerts, ${sync.reports} reports from Postgres`);
+      if (sync.action === 'backfilled') console.log(`[Postgres] First run — copied ${sync.report.watches} watches, ${sync.report.scans} scans, ${sync.report.alerts} alerts, ${sync.report.reports} reports from Redis`);
+    } catch (err) {
+      console.warn('[Postgres] Start-up sync failed (the app keeps running):', (err as Error).message);
+    }
+  }
+  const store = archive ? durable(redisStore, archive) : redisStore;
   const producer = new DeforestationProducer();
   const scanWorker = new DeforestationConsumer('canopywatch-workers', [KAFKA_TOPIC]);
   const notifier = new DeforestationConsumer('canopywatch-notifier', [EVENTS_TOPIC, FIRE_TOPIC]);
@@ -192,6 +205,7 @@ async function startServer() {
       cache: cacheStats,
     }),
     health: async () => ({
+      postgres: archive ? archive.stats : null,
       kafka: { producer: producer.isConnected, scanWorker: scanWorker.isRunning, notifier: notifier.isRunning, regionWorker: regionWorker.isRunning },
       features: {
         roboflow: true,

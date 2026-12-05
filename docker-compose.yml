@@ -5,6 +5,26 @@ services:
       - "6379:6379"
     restart: unless-stopped
 
+  # Durable archive of the important data (alerts, scans, history, reports, verdicts…).
+  # Redis stays the hot store; every write is also copied here. Local-dev credentials only;
+  # bound to 127.0.0.1 so it is not reachable from the network. Host port 5433 (5432 is often taken).
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sentree
+      POSTGRES_PASSWORD: sentree
+      POSTGRES_DB: sentree
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentree -d sentree"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   kafka:
     image: apache/kafka:3.8.0
     ports:
@@ -22,3 +42,6 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       CLUSTER_ID: '4L6g3nShT-eMCtK--X86sw'
     restart: unless-stopped
+
+volumes:
+  pgdata:
