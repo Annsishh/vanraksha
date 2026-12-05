@@ -21,6 +21,8 @@ import { alertRanger } from './notify';
 const PREFETCH_IMAGES = 20;
 /** Safety net if the live stream silently dies (some carriers kill idle connections). */
 const FALLBACK_REFRESH_MS = 60_000;
+/** While the live stream is down (e.g. behind a proxy that buffers it), check this often instead. */
+const NO_STREAM_REFRESH_MS = 10_000;
 
 export function useField(started: boolean) {
   const [kv, setKv] = useState<KV | null>(null);
@@ -29,6 +31,8 @@ export function useField(started: boolean) {
   const [pending, setPending] = useState<PendingCheck[]>([]);
   const [failed, setFailed] = useState<PendingCheck[]>([]);
   const [lastSync, setLastSync] = useState<string | null>(null);
+  /** Has this phone ever synced? Only the very first download is history (no alarm). */
+  const syncedRef = useRef(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [seen, setSeen] = useState<Set<string>>(new Set());
   const [banner, setBanner] = useState<FieldAlert | null>(null);
@@ -60,6 +64,7 @@ export function useField(started: boolean) {
       alertsRef.current = cached ?? [];
       setAlerts(alertsRef.current);
       setLastSync(sync ?? null);
+      syncedRef.current = !!sync;
       setSeen(new Set(seenIds ?? []));
       setSavedImages(new Set(withImages ?? []));
       setPending(await pendingChecks(kv));
@@ -136,10 +141,11 @@ export function useField(started: boolean) {
       // Alerts that arrived while the phone was away. A first-ever sync downloads
       // history, which is not news — only announce when we already had a copy.
       const dayAgo = Date.now() - 86400e3;
-      const fresh = prev.length
+      const fresh = syncedRef.current
         ? arrivedIds(prev, next).map((id) => next.find((a) => a.id === id)!).filter((a) => !a.verification && Date.parse(a.createdAt) > dayAgo)
         : [];
       await commit(next);
+      syncedRef.current = true;
       const at = new Date().toISOString();
       setLastSync(at);
       await kv.set('lastSync', at);
@@ -313,9 +319,10 @@ export function useField(started: boolean) {
 
   useEffect(() => {
     if (!kv) return;
-    const t = setInterval(() => { if (navigator.onLine) void refresh(); }, FALLBACK_REFRESH_MS);
+    // Live stream down → check every 10 s so a new alert still rings within seconds
+    const t = setInterval(() => { if (navigator.onLine) void refresh(); }, connected ? FALLBACK_REFRESH_MS : NO_STREAM_REFRESH_MS);
     return () => clearInterval(t);
-  }, [kv, refresh]);
+  }, [kv, refresh, connected]);
 
   return {
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
