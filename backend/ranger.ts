@@ -1,4 +1,4 @@
-import type { AlertAck, AlertEscalation, AlertEvent, CitizenReport, Verification } from './store';
+import type { AlertAck, AlertEscalation, AlertEvent, CitizenReport, TransferRejection, Verification } from './store';
 
 // ---------------------------------------------------------------------------
 // The ranger's view of the alert feed: what is still open, who is on the way,
@@ -42,8 +42,10 @@ export interface RangerSummary {
   };
   /** Citizen reports not yet checked, newest first. */
   reportsToCheck: CitizenReport[];
-  /** Verifications and acks, newest first. */
-  activity: ({ kind: 'ack'; ack: AlertAck; title: string } | { kind: 'verification'; verification: Verification; title: string })[];
+  /** Verifications, acks and refused airplane-mode packets, newest first. */
+  activity: ({ kind: 'ack'; ack: AlertAck; title: string }
+    | { kind: 'verification'; verification: Verification; title: string }
+    | { kind: 'rejection'; rejection: TransferRejection; title: string })[];
   /** Field checks per person, last 30 days. */
   team: { by: string; checks: number; confirmed: number; onTheWay: number }[];
   escalateAfterMin: number;
@@ -82,6 +84,8 @@ const median = (xs: number[]) => {
 export function rangerSummary(input: {
   alerts: AlertEvent[]; acks: AlertAck[]; escalations: AlertEscalation[]; verifications: Verification[]; reports: CitizenReport[]; now: Date;
   escalateAfterMin?: number;
+  /** Relayed checks refused on upload (altered / implausible). */
+  rejections?: TransferRejection[];
 }): RangerSummary {
   const { now } = input;
   const afterMin = input.escalateAfterMin ?? ESCALATE_AFTER_MINUTES;
@@ -113,13 +117,18 @@ export function rangerSummary(input: {
   const within = (at: string, days: number) => now.getTime() - Date.parse(at) <= days * day * 60000;
   const titleOf = new Map(input.alerts.map((a) => [a.id, a.title]));
   const reportTitle = new Map(input.reports.map((r) => [r.id, `Citizen report · ${r.category}`]));
+  const atOf = (x: RangerSummary['activity'][number]) => (x.kind === 'ack' ? x.ack.at : x.kind === 'verification' ? x.verification.at : x.rejection.at);
   const activity: RangerSummary['activity'] = [
     ...input.acks.map((ack) => ({ kind: 'ack' as const, ack, title: titleOf.get(ack.alertId) ?? ack.alertId })),
     ...input.verifications.map((verification) => ({
       kind: 'verification' as const, verification,
       title: titleOf.get(verification.targetId) ?? reportTitle.get(verification.targetId) ?? verification.targetId,
     })),
-  ].sort((a, b) => (b.kind === 'ack' ? b.ack.at : b.verification.at).localeCompare(a.kind === 'ack' ? a.ack.at : a.verification.at)).slice(0, 15);
+    ...(input.rejections ?? []).map((rejection) => ({
+      kind: 'rejection' as const, rejection,
+      title: (rejection.alertId && titleOf.get(rejection.alertId)) || 'Relayed field check',
+    })),
+  ].sort((a, b) => atOf(b).localeCompare(atOf(a))).slice(0, 15);
 
   const team = new Map<string, { by: string; checks: number; confirmed: number; onTheWay: number }>();
   const member = (by: string) => team.get(by) ?? team.set(by, { by, checks: 0, confirmed: 0, onTheWay: 0 }).get(by)!;

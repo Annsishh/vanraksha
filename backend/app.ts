@@ -26,7 +26,7 @@ import { computeAccuracy, isModelAlert } from './analysis/accuracy';
 import { isFieldPhoto, MAX_PHOTO_CHARS } from './field_photo';
 import { dashboardSeries, summarizeMetrics } from './analysis/insights';
 import type { HotspotFeed } from './sources/hotspots';
-import type { LiveEvent, ScanSummary, Verification } from './store';
+import type { AlertEvent, LiveEvent, ScanSummary, TransferRejection, Verification } from './store';
 import { DEFAULT_AOI_SIZE_KM } from './data_fetcher/sentinel_fetcher';
 
 /** An optional feature's routes (e.g. the forest simulator), given the app's officer check and clock. */
@@ -227,10 +227,20 @@ export function createApp(deps: AppDeps) {
   // ── Alerts & dashboard ─────────────────────────────────────────────────────
   app.get('/api/alerts', async (req, res) => {
     try {
-      const [alerts, verifications] = await Promise.all([deps.store.listAlerts(100), deps.store.listVerifications()]);
       const officer = roleOf(auth, req, clock()) === 'officer';
+      const [alerts, verifications, rejections] = await Promise.all([
+        deps.store.listAlerts(100), deps.store.listVerifications(), officer ? deps.store.listTransferRejections() : Promise.resolve([]),
+      ]);
       const byId = new Map(verifications.map((v) => [v.targetId, shareVerification(v, officer)]));
-      res.json(alerts.map((a) => (byId.has(a.id) ? { ...a, verification: byId.get(a.id) } : a)));
+      // Officers: a relayed check for the alert that was refused, unless a verdict came in after it
+      const rejectedFor = new Map<string, TransferRejection>();
+      for (const r of rejections) if (r.alertId && !rejectedFor.has(r.alertId)) rejectedFor.set(r.alertId, r); // newest first
+      res.json(alerts.map((a) => {
+        const v = byId.get(a.id), rej = rejectedFor.get(a.id);
+        const out: AlertEvent = v ? { ...a, verification: v } : a;
+        // a relayed verdict "came in" when it was uploaded, not when it was made in the field
+        return rej && (!v || rej.at > (v.relay?.uploadedAt ?? v.at)) ? { ...out, transferRejection: rej } : out;
+      }));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }
@@ -847,10 +857,11 @@ export function createApp(deps: AppDeps) {
   // ── Ranger response desk ──────────────────────────────────────────────────
   app.get('/api/ranger', officer, async (_req, res) => {
     try {
-      const [alerts, acks, escalations, verifications, reports] = await Promise.all([
+      const [alerts, acks, escalations, verifications, reports, rejections] = await Promise.all([
         deps.store.listAlerts(), deps.store.listAcks(), deps.store.listEscalations(), deps.store.listVerifications(), deps.store.listReports(),
+        deps.store.listTransferRejections(20),
       ]);
-      res.json(rangerSummary({ alerts, acks, escalations, verifications, reports, now: now() }));
+      res.json(rangerSummary({ alerts, acks, escalations, verifications, reports, rejections, now: now() }));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }

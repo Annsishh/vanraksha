@@ -80,6 +80,18 @@ export function checkPayload(c: CheckPayload): CheckPayload {
   return out;
 }
 
+/**
+ * Demo only ("corrupt one byte before upload"): the same packet with one
+ * character of the check's time changed, as a copy damaged or tampered with in
+ * transit would arrive. The server must refuse it as altered.
+ */
+export function corruptOneByte(env: Envelope<CheckPayload>): Envelope<CheckPayload> {
+  const at = env.payload.at;
+  const m = /\d(?=\D*$)/.exec(at); // the last digit (milliseconds or seconds)
+  const changed = m ? `${at.slice(0, m.index)}${(Number(m[0]) + 1) % 10}${at.slice(m.index + 1)}` : `${at.slice(0, -1)}${at.endsWith('Z') ? 'Y' : 'Z'}`;
+  return { ...env, payload: { ...env.payload, at: changed } };
+}
+
 export const fingerprintOf = (payload: unknown) => sha256Hex(canonicalJson(payload));
 export const verifyFingerprint = (env: Pick<Envelope, 'payload' | 'fingerprint'>) => fingerprintOf(env.payload) === env.fingerprint;
 

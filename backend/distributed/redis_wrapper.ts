@@ -6,9 +6,9 @@ import { bboxesOverlap, type Boundary } from '../legal/boundaries';
 import type { BBox } from '../data_fetcher/sentinel_fetcher';
 import type { SimSessionInfo } from '../sim/model';
 import {
-  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, SIM_SESSION_TTL_SECONDS, scanEvent,
+  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, SIM_SESSION_TTL_SECONDS, TRANSFER_REJECTIONS_LIMIT, scanEvent,
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
-  type LiveEvent, type ScanMetric, type Verification,
+  type LiveEvent, type ScanMetric, type Verification, type TransferRejection,
   type AlertAck, type AlertEscalation, type CitizenUser, type EvidenceRecord,
 } from '../store';
 
@@ -83,6 +83,15 @@ export class RedisWatcherState implements Store {
 
   async listVerifications(): Promise<Verification[]> {
     return Object.values(await this.client.hgetall('verifications')).map((r) => JSON.parse(r));
+  }
+
+  async saveTransferRejection(r: TransferRejection): Promise<void> {
+    await this.client.multi().lpush('transfer:rejections', JSON.stringify(r)).ltrim('transfer:rejections', 0, TRANSFER_REJECTIONS_LIMIT - 1).exec();
+    await this.publishLive({ type: 'transfer_rejected', transferId: r.transferId, ...(r.alertId ? { alertId: r.alertId } : {}), reason: r.reason, at: r.at });
+  }
+
+  async listTransferRejections(limit = TRANSFER_REJECTIONS_LIMIT): Promise<TransferRejection[]> {
+    return (await this.client.lrange('transfer:rejections', 0, limit - 1)).map((r) => JSON.parse(r));
   }
 
   // ── Ranger response ───────────────────────────────────────────────────────

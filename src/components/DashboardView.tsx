@@ -12,7 +12,7 @@ import { Card, CountUp, Empty, LiveBadge, PriorityBadge, Skeleton, Stat } from '
 import { BarList, PartsBar, StackedBars, TrendArea } from './charts';
 import { TestAlert } from './TestAlert';
 import { FieldDispatch } from './FieldDispatch';
-import { VerifyActions } from './Verify';
+import { RejectionTag, VerifyActions } from './Verify';
 
 const PRIORITIES = ['critical', 'high', 'medium', 'low', 'pending'] as const;
 const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
@@ -30,7 +30,7 @@ export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: str
       ]);
       return { dash, alerts, reports, series, accuracy };
     },
-    ['scan', 'alert', 'watch', 'report', 'verification'],
+    ['scan', 'alert', 'watch', 'report', 'verification', 'transfer_rejected'],
   );
 
   const first = useRef(true);
@@ -167,7 +167,10 @@ export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: str
                     <p className="text-[10px] text-white/40">
                       {timeAgo(a.createdAt)} · {(a.deliveries ?? []).map((d) => `${d.channel}: ${d.ok ? 'sent' : d.detail}`).join(' · ') || 'not delivered'}
                     </p>
-                    {!a.test && <VerifyActions id={a.id} kind="alert" verification={a.verification} onDone={reload} compact />}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {a.transferRejection && <RejectionTag r={a.transferRejection} />}
+                      {!a.test && <VerifyActions id={a.id} kind="alert" verification={a.verification} onDone={reload} compact />}
+                    </div>
                   </div>
                 </li>
               ))}
@@ -214,13 +217,14 @@ const EVENT_TEXT: Record<LiveEvent['type'], (e: any) => string> = {
   verification: (e) => `Field check: ${e.targetId} → ${e.verdict.replace('_', ' ')}`,
   ack: (e) => `${e.by} is on the way · ${e.alertId}`,
   escalation: (e) => `Escalated — no response · ${e.alertId}`,
+  transfer_rejected: (e) => `Relayed field check refused (${e.reason === 'altered' ? 'altered in transit' : `implausible ${e.reason}`})${e.alertId ? ` · ${e.alertId}` : ''}`,
 };
-const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a59', scan: '#338ced', verification: '#0aac23', report: '#efefef', region: '#9887ef', ack: '#fbb315', escalation: '#dc3c3d' };
+const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a59', scan: '#338ced', verification: '#0aac23', report: '#efefef', region: '#9887ef', ack: '#fbb315', escalation: '#dc3c3d', transfer_rejected: '#dc3c3d' };
 
 /** Rolling feed of everything happening across the system, straight off the event stream. */
 function ActivityFeed({ onOpen, seed }: { onOpen: (id: string) => void; seed: LiveEvent[] }) {
   const [events, setEvents] = useState<LiveEvent[]>(seed);
-  useLiveEvent(['scan', 'alert', 'watch', 'region', 'report', 'verification', 'ack', 'escalation'], (e) => {
+  useLiveEvent(['scan', 'alert', 'watch', 'region', 'report', 'verification', 'ack', 'escalation', 'transfer_rejected'], (e) => {
     // Collapse consecutive progress events for the same scan into one line
     setEvents((prev) => {
       const head = prev[0];

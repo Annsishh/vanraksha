@@ -181,6 +181,8 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
   const waiting = field.pending.find((p) => p.alertId === a.id);
   /** Checks other phones passed to this one by QR, not uploaded yet. */
   const relayed = field.relays.filter((r) => r.envelope.payload.alertId === a.id);
+  /** ...and the ones the control room refused. */
+  const refused = field.relayFailed.filter((r) => r.envelope.payload.alertId === a.id);
   const v = a.verification;
 
   if (v && !editing && !waiting) {
@@ -232,6 +234,12 @@ function FieldCheck({ alert: a, field, fix, needSignIn, onSignIn, onPass }: {
           </button>
         </div>
       )}
+      {refused.map((r) => (
+        <p key={`x-${r.envelope.id}`} className="rounded-lg bg-red-500/10 border border-red-400/30 px-3 py-2 text-xs text-red-100 flex gap-1.5">
+          <XCircle size={12} className="shrink-0 mt-0.5" />
+          <span>Rejected ✗ — the check from {r.envelope.payload.by ?? r.envelope.from} received by QR was refused: {r.lastError}</span>
+        </p>
+      ))}
       {relayed.map((r) => (
         <p key={r.envelope.id} className="rounded-lg bg-sky-400/10 border border-sky-400/20 px-3 py-2 text-xs text-sky-100 flex gap-1.5">
           <Plane size={12} className="shrink-0 mt-0.5" />

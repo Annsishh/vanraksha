@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { MemoryKV } from '../mobile-app/src/lib/kv';
 import { encodeFrames, verifyFingerprint, makeEnvelope, alertPayload, type Envelope, type CheckPayload } from '../mobile-app/src/lib/transfer';
 import {
-  checkEnvelope, alertEnvelope, receivedAlert, enqueueRelay, pendingRelays, flushRelays, classifyRelayStatus, markViaTransfer, viaTransferIds,
+  checkEnvelope, alertEnvelope, receivedAlert, enqueueRelay, pendingRelays, failedRelays, flushRelays, classifyRelayStatus, markViaTransfer, viaTransferIds,
   PHONE_FRAME_CHARS,
 } from '../mobile-app/src/lib/relay';
 import type { PendingCheck } from '../mobile-app/src/lib/outbox';
@@ -87,5 +87,24 @@ describe('relay outbox (checks received by QR, uploaded when this phone has sign
     expect(r.remaining.map((x) => x.envelope.id)).toEqual(['tx_three3']);
     expect(r.remaining[0]).toMatchObject({ attempts: 1, lastError: 'no connection' });
     expect((await pendingRelays(kv)).map((x) => x.envelope.id)).toEqual(['tx_three3']);
+  });
+
+  it('two flushes at once (packet received + reconnect) upload each check once; one received meanwhile is not left behind', async () => {
+    const kv = new MemoryKV();
+    await enqueueRelay(kv, env('tx_first11'), NOW);
+    const uploads: string[] = [];
+    const send = vi.fn(async (item: { envelope: Envelope }) => {
+      uploads.push(item.envelope.id);
+      await new Promise((r) => setTimeout(r, 20)); // the network takes a moment
+      return { ok: false as const, retry: false, error: 'Altered in transit' };
+    });
+    const a = flushRelays(kv, send);
+    const b = flushRelays(kv, send);
+    await enqueueRelay(kv, env('tx_second2'), NOW); // arrives while the first upload is under way
+    const c = flushRelays(kv, send);
+    await Promise.all([a, b, c]);
+    expect(uploads).toEqual(['tx_first11', 'tx_second2']);
+    expect((await failedRelays(kv)).map((x) => x.envelope.id)).toEqual(['tx_first11', 'tx_second2']);
+    expect(await pendingRelays(kv)).toEqual([]);
   });
 });

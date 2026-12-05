@@ -3,8 +3,8 @@ import { createKV, type KV } from './kv';
 import { mergeAlerts, arrivedIds, applyVerification, type FieldAlert } from './alerts';
 import { enqueueCheck, flushOutbox, pendingChecks, failedChecks, type PendingCheck, type FlushResult } from './outbox';
 import { api, sendCheck, sendRelay, type AlertImages } from './api';
-import { deviceLabel, enqueueRelay, flushRelays, markViaTransfer, pendingRelays, receivedAlert, viaTransferIds, type RelayItem } from './relay';
-import type { AlertPayload, CheckPayload, Envelope } from './transfer';
+import { demoCorruptOn, deviceLabel, enqueueRelay, failedRelays, flushRelays, markViaTransfer, pendingRelays, receivedAlert, setDemoCorrupt, viaTransferIds, type RelayItem } from './relay';
+import { corruptOneByte, type AlertPayload, type CheckPayload, type Envelope } from './transfer';
 import { useFieldStream, useOnline } from './live';
 import { alertRanger } from './notify';
 
@@ -32,6 +32,9 @@ export function useField(started: boolean) {
   const [savedImages, setSavedImages] = useState<Set<string>>(new Set());
   /** Field checks received by QR, waiting to be uploaded from this phone. */
   const [relays, setRelays] = useState<RelayItem[]>([]);
+  /** Relayed checks the server refused (altered in transit / implausible). */
+  const [relayFailed, setRelayFailed] = useState<RelayItem[]>([]);
+  const [demoCorrupt, setDemoCorruptState] = useState(demoCorruptOn);
   /** Alerts that reached this phone by airplane-mode transfer. */
   const [via, setVia] = useState<Set<string>>(new Set());
 
@@ -57,6 +60,7 @@ export function useField(started: boolean) {
       setPending(await pendingChecks(kv));
       setFailed(await failedChecks(kv));
       setRelays(await pendingRelays(kv));
+      setRelayFailed(await failedRelays(kv));
       setVia(new Set(await viaTransferIds(kv)));
       setPersistent(persistent);
       setKv(kv);
@@ -145,9 +149,12 @@ export function useField(started: boolean) {
 
   /** Uploads field checks other phones passed to this one by QR. */
   const flushRelaysNow = useCallback(async () => {
-    if (!kv) return;
-    const r = await flushRelays(kv, (item) => sendRelay(item, deviceLabel()));
+    if (!kv) return null;
+    // Demo switch: upload a copy with one character changed (the server must refuse it)
+    const corrupt = demoCorruptOn();
+    const r = await flushRelays(kv, (item) => sendRelay(corrupt ? { ...item, envelope: corruptOneByte(item.envelope) } : item, deviceLabel()));
     setRelays(r.remaining);
+    if (r.dropped.length) setRelayFailed(await failedRelays(kv));
     if (r.sent.length) {
       let next = alertsRef.current;
       for (const { envelope: e } of r.sent) {
@@ -155,6 +162,7 @@ export function useField(started: boolean) {
       }
       await commit(next);
     }
+    return r;
   }, [kv, commit]);
 
   const flush = useCallback(async (): Promise<FlushResult | null> => {
@@ -193,15 +201,23 @@ export function useField(started: boolean) {
       setVia((s) => new Set(s).add(a.id));
       return { ok: true, message: `Alert received from ${env.from}: ${a.title}`, alertId: a.id };
     }
-    await enqueueRelay(kv, env as Envelope<CheckPayload>);
-    setRelays(await pendingRelays(kv));
-    const online = navigator.onLine;
-    if (online) void flushRelaysNow();
-    return {
-      ok: true,
-      message: `Field check from ${env.from} received — ${online ? 'uploading it to the control room now.' : 'it will be uploaded as soon as this phone has signal.'}`,
-      alertId: (env.payload as CheckPayload).alertId,
-    };
+    const queued = await enqueueRelay(kv, env as Envelope<CheckPayload>);
+    const mine = queued.find((x) => x.envelope.id === env.id)!;
+    setRelays(queued);
+    const { alertId } = env.payload as CheckPayload;
+    if (navigator.onLine) {
+      // Say how the upload went if the server answers quickly. Runs are serial, so once ours is
+      // done this receipt is settled — whichever run uploaded it (a reconnect may have got there first).
+      const settled = await Promise.race([flushRelaysNow().then(() => true), new Promise<false>((res) => setTimeout(() => res(false), 5000))]);
+      if (settled) {
+        const refused = (await failedRelays(kv)).find((x) => x.envelope.id === env.id && x.receivedAt === mine.receivedAt);
+        if (refused) return { ok: false, message: `Rejected ✗ — the control room refused the check from ${env.from}: ${refused.lastError}`, alertId };
+        if (!(await pendingRelays(kv)).some((x) => x.envelope.id === env.id)) {
+          return { ok: true, message: `Field check from ${env.from} received and uploaded to the control room ✓`, alertId };
+        }
+      }
+    }
+    return { ok: true, message: `Field check from ${env.from} received — it will be uploaded as soon as this phone has signal.`, alertId };
   }, [kv, commit, flushRelaysNow, saveImages]);
 
   const submitCheck = useCallback(async (check: Parameters<typeof enqueueCheck>[1]) => {
@@ -246,8 +262,9 @@ export function useField(started: boolean) {
 
   return {
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
-    connected, online, relays, via,
+    connected, online, relays, relayFailed, via, demoCorrupt,
     refresh, flush, submitCheck, getImages, markSeen, receivePacket,
+    setDemoCorrupt: (on: boolean) => { setDemoCorrupt(on); setDemoCorruptState(on); },
     dismissBanner: () => setBanner(null),
   };
 }

@@ -93,6 +93,13 @@ export default function App() {
           <RefreshCw size={16} />
         </button>
       </header>
+      {/* Demo switch from the Receive screen: impossible to miss while it is on */}
+      {field.demoCorrupt && (
+        <div className="bg-red-600 text-white text-xs px-4 py-2 flex items-center gap-3" role="status">
+          <span className="flex-1">Demo on: checks this phone uploads for others are corrupted on purpose.</span>
+          <button className="underline font-semibold shrink-0" onClick={() => field.setDemoCorrupt(false)}>Turn off</button>
+        </div>
+      )}
 
       {field.banner && field.banner.id !== openId && (
         <button onClick={() => { open(field.banner!.id); field.dismissBanner(); }}
@@ -113,7 +120,7 @@ export default function App() {
       {notice && (
         <div className={`mx-4 mt-3 rounded-xl border px-3 py-2.5 text-sm flex gap-2 items-start ${notice.ok ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100' : 'border-red-400/40 bg-red-500/10 text-red-100'}`}>
           <span className="flex-1">{notice.message}</span>
-          {notice.ok && notice.alertId && field.alerts.some((a) => a.id === notice.alertId) && openId !== notice.alertId && (
+          {notice.alertId && field.alerts.some((a) => a.id === notice.alertId) && openId !== notice.alertId && (
             <button className="underline shrink-0" onClick={() => open(notice.alertId!)}>Open</button>
           )}
           <button onClick={() => setNotice(null)} aria-label="Dismiss" className="shrink-0"><X size={14} /></button>
@@ -137,7 +144,7 @@ export default function App() {
       </footer>
 
       {receiving && (
-        <QrReceive onClose={() => setReceiving(false)}
+        <QrReceive onClose={() => setReceiving(false)} demoCorrupt={field.demoCorrupt} onDemoCorrupt={field.setDemoCorrupt}
           onDone={(env, intact) => { setReceiving(false); void field.receivePacket(env, intact).then(setNotice); }} />
       )}
 

@@ -24,6 +24,7 @@ import type { SimSessionInfo } from './sim/model';
 //   region:<id>:promoted                counter of tiles sent to a full scan
 //   boundary:<id> + set boundaries      leases, approved diversions, no-go zones
 //   verifications (hash id→JSON)        field verdicts on alerts / reports
+//   transfer:rejections (list)          refused airplane-mode packets (newest first, capped)
 //   acks, escalations (hash alertId→JSON)  ranger "on my way" / unanswered-alert escalations
 //   users (hash id→JSON) + users:login (hash login→id)   citizen accounts
 //   evidence (hash ref→JSON)            fingerprints of issued PDF reports
@@ -113,6 +114,8 @@ export interface AlertEvent {
   dispatch?: { by?: string; note?: string };
   /** Field check by an officer (merged in by the API). */
   verification?: Verification;
+  /** Officers only (merged in by the API): a relayed check for this alert that was refused, newer than any verdict. */
+  transferRejection?: TransferRejection;
 }
 
 export type ReportCategory = 'logging' | 'mining' | 'fire' | 'encroachment' | 'construction' | 'other';
@@ -180,7 +183,8 @@ export type LiveEvent =
   | { type: 'report'; id: string; at: string }
   | { type: 'verification'; targetId: string; verdict: string; at: string }
   | { type: 'ack'; alertId: string; by: string; at: string }
-  | { type: 'escalation'; alertId: string; at: string };
+  | { type: 'escalation'; alertId: string; at: string }
+  | { type: 'transfer_rejected'; transferId: string; alertId?: string; reason: TransferRejection['reason']; at: string };
 
 /** One finished (or failed) scan, for the System page. */
 export interface ScanMetric {
@@ -217,6 +221,25 @@ export interface Verification {
   photo?: string;
 }
 
+/**
+ * A field check that travelled phone-to-phone by QR and was refused on upload:
+ * altered in transit (fingerprint mismatch) or implausible (time / GPS). Kept
+ * as a short security log for the ranger desk; officers only.
+ */
+export interface TransferRejection {
+  transferId: string;
+  /** The phone that sealed the packet (as the packet says). */
+  from: string;
+  /** The phone that tried to upload it. */
+  uploadedBy?: string;
+  alertId?: string;
+  reason: 'altered' | 'time' | 'gps';
+  /** Why, in words, for the ranger desk. */
+  detail: string;
+  at: string;
+}
+export const TRANSFER_REJECTIONS_LIMIT = 100;
+
 export const METRICS_LIMIT = 500;
 
 export interface Store {
@@ -234,6 +257,9 @@ export interface Store {
   // ── field verification ──
   saveVerification(v: Verification): Promise<void>;
   listVerifications(): Promise<Verification[]>;
+  /** Refused airplane-mode packets, newest first (capped). */
+  saveTransferRejection(r: TransferRejection): Promise<void>;
+  listTransferRejections(limit?: number): Promise<TransferRejection[]>;
 
   // ── ranger response ──
   saveAck(a: AlertAck): Promise<void>;
@@ -347,6 +373,7 @@ export class MemoryStore implements Store {
   metrics: ScanMetric[] = [];
   counters: Record<string, number> = {};
   verifications = new Map<string, Verification>();
+  transferRejections: TransferRejection[] = [];
   acks = new Map<string, AlertAck>();
   escalations = new Map<string, AlertEscalation>();
   users = new Map<string, CitizenUser>();
@@ -369,6 +396,11 @@ export class MemoryStore implements Store {
     this.emit({ type: 'verification', targetId: v.targetId, verdict: v.verdict, at: v.at });
   }
   async listVerifications() { return [...this.verifications.values()]; }
+  async saveTransferRejection(r: TransferRejection) {
+    this.transferRejections = [r, ...this.transferRejections].slice(0, TRANSFER_REJECTIONS_LIMIT);
+    this.emit({ type: 'transfer_rejected', transferId: r.transferId, ...(r.alertId ? { alertId: r.alertId } : {}), reason: r.reason, at: r.at });
+  }
+  async listTransferRejections(limit = TRANSFER_REJECTIONS_LIMIT) { return this.transferRejections.slice(0, limit); }
   async saveAck(a: AlertAck) { this.acks.set(a.alertId, a); this.emit({ type: 'ack', alertId: a.alertId, by: a.by, at: a.at }); }
   async listAcks() { return [...this.acks.values()]; }
   async saveEscalation(e: AlertEscalation) { this.escalations.set(e.alertId, e); this.emit({ type: 'escalation', alertId: e.alertId, at: e.at }); }

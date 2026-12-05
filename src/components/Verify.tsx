@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, HelpCircle, KeyRound, LogOut, ShieldCheck, XCircle } from 'lucide-react';
 import { api, type Verification } from '../lib/api';
+import type { TransferRejection } from '../../backend/store';
 import { setSession, useSession } from '../lib/auth';
 import { setCitizen } from '../lib/citizen';
 
@@ -50,6 +51,23 @@ function FieldPhoto({ b64 }: { b64: string }) {
         document.body,
       )}
     </>
+  );
+}
+
+const REJECTION_TEXT: Record<TransferRejection['reason'], string> = {
+  altered: 'Rejected ✗ — altered in transit',
+  time: 'Rejected ✗ — impossible time',
+  gps: 'Rejected ✗ — GPS not at the spot',
+};
+
+/** A field check relayed phone-to-phone by QR that the server refused (officers only). */
+export function RejectionTag({ r }: { r: TransferRejection }) {
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-300"
+      title={`${r.detail} · sealed on ${r.from}${r.uploadedBy ? `, uploaded by ${r.uploadedBy}` : ''} · ${new Date(r.at).toLocaleString()}`}>
+      <XCircle size={12} />{REJECTION_TEXT[r.reason]}
+      <span className="font-normal text-white/55"> · relayed check from {r.from}{r.uploadedBy ? ` via ${r.uploadedBy}` : ''}</span>
+    </span>
   );
 }
 

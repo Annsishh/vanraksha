@@ -15,7 +15,11 @@ const SCAN_PX = 720;
 /** Decode at most this often. */
 const SCAN_EVERY_MS = 70;
 
-export function QrReceive({ onDone, onClose }: { onDone: (env: Envelope, intact: boolean) => void; onClose: () => void }) {
+export function QrReceive({ onDone, onClose, demoCorrupt, onDemoCorrupt }: {
+  onDone: (env: Envelope, intact: boolean) => void; onClose: () => void;
+  /** Demo switch: change one character of relayed checks before upload. */
+  demoCorrupt?: boolean; onDemoCorrupt?: (on: boolean) => void;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const collector = useRef(new FrameCollector());
@@ -93,6 +97,12 @@ export function QrReceive({ onDone, onClose }: { onDone: (env: Envelope, intact:
                 {hint && <span className="block text-amber-200 text-xs mt-0.5">{hint}</span>}
               </p>
             </>}
+        {onDemoCorrupt && (
+          <label className="flex items-start gap-2 text-xs text-white/50 pt-1">
+            <input type="checkbox" className="mt-0.5 accent-red-500" checked={!!demoCorrupt} onChange={(e) => onDemoCorrupt(e.target.checked)} />
+            <span>Demo: corrupt one byte before upload. The control room must refuse the check as altered in transit.</span>
+          </label>
+        )}
       </div>
     </div>
   );

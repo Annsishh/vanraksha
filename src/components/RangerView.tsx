@@ -7,7 +7,7 @@ import { useLiveConnected, useLiveData } from '../lib/live';
 import { useSession } from '../lib/auth';
 import { PRIORITY_META, timeAgo } from '../lib/format';
 import { Card, Empty, LiveBadge, PriorityBadge, Skeleton, Stat } from './ui';
-import { VerdictTag, VerifyActions } from './Verify';
+import { RejectionTag, VerdictTag, VerifyActions } from './Verify';
 import { MapView } from './MapView';
 import { pointsBounds } from '../lib/region';
 
@@ -41,7 +41,7 @@ export function RangerView({ onOpen, authMode }: { onOpen: (aoiId: string) => vo
 
 function RangerDesk({ onOpen }: { onOpen: (aoiId: string) => void }) {
   const connected = useLiveConnected();
-  const { data, error, updatedAt, reload } = useLiveData<RangerSummary>(() => api.ranger(), ['alert', 'ack', 'verification', 'escalation', 'report'], 30000);
+  const { data, error, updatedAt, reload } = useLiveData<RangerSummary>(() => api.ranger(), ['alert', 'ack', 'verification', 'escalation', 'report', 'transfer_rejected'], 30000);
   const [name, setName] = useState(() => { try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; } });
   useEffect(() => { try { localStorage.setItem(NAME_KEY, name); } catch { /* ignore */ } }, [name]);
   // Ages tick every 30 s without refetching
@@ -135,16 +135,18 @@ function RangerDesk({ onOpen }: { onOpen: (aoiId: string) => void }) {
             <ul className="space-y-2 text-sm max-h-[30rem] overflow-y-auto pr-1">
               {data.activity.map((a, idx) => (
                 <li key={idx} className="flex gap-2 items-start">
-                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0" style={{ background: a.kind === 'ack' ? '#fbb315' : '#0aac23' }} />
+                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full shrink-0" style={{ background: a.kind === 'ack' ? '#fbb315' : a.kind === 'rejection' ? '#dc3c3d' : '#0aac23' }} />
                   <div className="flex-1 min-w-0">
                     <div className="truncate">{a.title}</div>
                     <div className="text-xs text-white/50">
                       {a.kind === 'ack'
                         ? <>🚶 {a.ack.by} on the way · via {a.ack.via}</>
-                        : <><VerdictTag v={a.verification} />{a.verification.by ? ` · ${a.verification.by}` : ''}{a.verification.distanceM != null ? ` · ${a.verification.distanceM} m from spot` : ''}</>}
+                        : a.kind === 'rejection'
+                          ? <RejectionTag r={a.rejection} />
+                          : <><VerdictTag v={a.verification} />{a.verification.by ? ` · ${a.verification.by}` : ''}{a.verification.distanceM != null ? ` · ${a.verification.distanceM} m from spot` : ''}</>}
                     </div>
                   </div>
-                  <span className="text-[11px] text-white/35 whitespace-nowrap">{timeAgo(a.kind === 'ack' ? a.ack.at : a.verification.at)}</span>
+                  <span className="text-[11px] text-white/35 whitespace-nowrap">{timeAgo(a.kind === 'ack' ? a.ack.at : a.kind === 'rejection' ? a.rejection.at : a.verification.at)}</span>
                 </li>
               ))}
             </ul>

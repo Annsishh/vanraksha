@@ -24,6 +24,19 @@ export function deviceLabel(): string {
   } catch { return 'Ranger phone'; }
 }
 
+/**
+ * Demo only: while on, this phone changes one character of every check it
+ * uploads for another phone, to show the control room refusing a packet
+ * altered in transit. Off by default; the header shows a red chip while on.
+ */
+const DEMO_CORRUPT_KEY = 'canopywatch.field.demoCorrupt';
+export function demoCorruptOn(): boolean {
+  try { return localStorage.getItem(DEMO_CORRUPT_KEY) === '1'; } catch { return false; }
+}
+export function setDemoCorrupt(on: boolean) {
+  try { if (on) localStorage.setItem(DEMO_CORRUPT_KEY, '1'); else localStorage.removeItem(DEMO_CORRUPT_KEY); } catch { /* private mode */ }
+}
+
 const RELAY_KEY = 'relay';
 const RELAY_FAILED_KEY = 'relay:failed';
 const VIA_KEY = 'viaTransfer';
@@ -89,8 +102,23 @@ export function classifyRelayStatus(status: number, error = `HTTP ${status}`): R
   return { ok: false, retry: false, error };
 }
 
-/** Uploads queued checks in order; stops at the first retryable failure (no signal, server down). */
-export async function flushRelays(kv: KV, send: (r: RelayItem) => Promise<RelayResult>) {
+export interface RelayFlushResult { sent: RelayItem[]; dropped: RelayItem[]; remaining: RelayItem[] }
+
+const relayRuns = new WeakMap<KV, Promise<unknown>>();
+
+/**
+ * Uploads queued checks in order; stops at the first retryable failure (no signal, server down).
+ * Calls run one after another, never side by side: a packet received while a reconnect is
+ * flushing must not be uploaded twice (a refused one would be logged twice), and each run
+ * re-reads the queue, so a check that arrived meanwhile is picked up by the next run.
+ */
+export function flushRelays(kv: KV, send: (r: RelayItem) => Promise<RelayResult>): Promise<RelayFlushResult> {
+  const run = (relayRuns.get(kv) ?? Promise.resolve()).catch(() => {}).then(() => flushRelaysOnce(kv, send));
+  relayRuns.set(kv, run);
+  return run;
+}
+
+async function flushRelaysOnce(kv: KV, send: (r: RelayItem) => Promise<RelayResult>): Promise<RelayFlushResult> {
   const queue = await pendingRelays(kv);
   const sent: RelayItem[] = [], dropped: RelayItem[] = [];
   let k = 0;

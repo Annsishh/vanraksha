@@ -87,3 +87,8 @@ When in doubt, switch to planning mode and refer to the project outline on this 
   - `kafka-server-start …`
   - `npm run dev`
   - recreate `test.env` by copying only `ROBOFLOW_API_KEY` from `.env` (never the channel keys) and re-create any test data.
+- 2026-12-05 (refused relayed checks): one corrupted packet was logged as refused twice. Two relay flushes ran side by side (the upload after a QR receive, plus one triggered by the live stream's reconnect), and both sent the same queued check. The phone's own outbox already had a guard against this, but the relay outbox didn't. Two lessons:
+  - Every outbox flush must run one at a time per store (`flushRelays` chains its runs; tested).
+  - A "how did the upload go" message must read the settled queue for this exact receipt (transfer id plus `receivedAt`), not only its own run's result, because another run may have uploaded it first.
+- 2026-12-05: "Is a rejection newer than the verdict?" compared the rejection's server time with `Verification.at`. For a relayed check, `at` is when the ranger made the check in the field, hours before the upload. Use `relay.uploadedAt ?? at` for when a verdict *came in*.
+- 2026-12-05: A fourth header chip on the phone ("Demo: corrupting") overlapped the app title at 390 px. Show a mode that must not be missed as a full-width strip under the header, not as another chip.
