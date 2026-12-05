@@ -177,14 +177,56 @@ export async function screenTile(
 
 export const tileAoiId = (regionId: string, index: number) => `${regionId}_t${index}`;
 
+type TileDeps = { store: Store; screen: ScreenDeps; enqueue: (job: MonitoringJob) => Promise<void>; maxPromotions?: number; now?: () => Date };
+
+/** Turns a flagged tile into a watched area with a full scan; returns the tile with its watch id (or a reason). */
+async function promoteTile(region: Region, tile: RegionTile, deps: TileDeps, now: () => string): Promise<RegionTile> {
+  const aoi_id = tileAoiId(region.id, tile.index);
+  const autopilot = region.district ? { regionId: region.id, district: region.district.name, state: region.district.state } : undefined;
+  const watch: WatchEntry = {
+    aoi_id, userId: region.userId, name: `${region.name} · tile ${tile.row + 1}-${tile.col + 1}`,
+    coords: tile.center, createdAt: now(), regionId: region.id, ...(autopilot ? { autopilot } : {}),
+  };
+  try {
+    await deps.store.saveWatch(watch);
+    await deps.store.setAreaHistory(aoi_id, { aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, status: 'queued', updatedAt: now() });
+    await deps.enqueue({
+      aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, jobId: newJobId(aoi_id), regionId: region.id,
+      ...(autopilot ? { autopilot: { district: autopilot.district, state: autopilot.state } } : {}),
+    });
+    return { ...tile, aoi_id };
+  } catch (err) {
+    return { ...tile, reason: `Full scan not queued: ${(err as Error).message}` };
+  }
+}
+
+/**
+ * Autopilot: once every tile of the district has been screened, the full scans
+ * go to the flagged tiles that lost the most forest — not to whichever tiles
+ * happened to be screened first. Tiles whose dates differ in overall brightness
+ * (haze) rank after clean ones. Runs once per region (claimed in Redis).
+ */
+async function finalizeDistrict(region: Region, deps: TileDeps, now: () => string) {
+  if (!(await deps.store.claimAlert(`region-final:${region.id}`, 30 * 24 * 3600))) return;
+  const max = region.maxPromotions ?? deps.maxPromotions ?? MAX_PROMOTIONS;
+  const flagged = (await deps.store.getRegionTiles(region.id)).filter((t) => t.flagged && !t.aoi_id)
+    .sort((a, b) => Number(!!a.shifted) - Number(!!b.shifted) || (b.lostSqKm ?? 0) - (a.lostSqKm ?? 0));
+  for (const [k, tile] of flagged.entries()) {
+    const next = k < max
+      ? await promoteTile(region, tile, deps, now)
+      : { ...tile, reason: `Not auto-scanned: smaller loss than the ${max} tiles that got full scans (open it to scan by hand)` };
+    await deps.store.saveRegionTile(next);
+  }
+  console.log(`[Autopilot] ${region.id} screened: ${flagged.length} flagged, ${Math.min(max, flagged.length)} sent to full scans (biggest losses first)`);
+}
+
 /**
  * Kafka handler for one tile. Never throws (a failure is stored on the tile).
- * A flagged tile becomes a watched AOI with a full scan, up to MAX_PROMOTIONS per region.
+ * Drawn regions: a flagged tile becomes a watched AOI with a full scan at once,
+ * up to MAX_PROMOTIONS. Autopilot districts: promotion waits for the whole
+ * district, then the biggest losses go first (finalizeDistrict).
  */
-export async function processRegionTile(
-  job: RegionTileJob,
-  deps: { store: Store; screen: ScreenDeps; enqueue: (job: MonitoringJob) => Promise<void>; maxPromotions?: number; now?: () => Date }
-): Promise<RegionTile | null> {
+export async function processRegionTile(job: RegionTileJob, deps: TileDeps): Promise<RegionTile | null> {
   const now = () => (deps.now?.() ?? new Date()).toISOString();
   const region = await deps.store.getRegion(job.regionId).catch(() => null);
   if (!region) { console.warn(`[Region] Tile for unknown region ${job.regionId} dropped`); return null; }
@@ -192,6 +234,7 @@ export async function processRegionTile(
   const existing = await deps.store.getRegionTile(job.regionId, job.index);
   if (!existing) return null;
   const maxPromotions = region.maxPromotions ?? deps.maxPromotions ?? MAX_PROMOTIONS;
+  const district = region.kind === 'district';
 
   let result: RegionTile;
   let images: RegionTileImages = {};
@@ -200,26 +243,13 @@ export async function processRegionTile(
   } catch (err) {
     result = { ...existing, status: 'failed', reason: (err as Error)?.message ?? String(err), updatedAt: now() };
   }
+  if (existing.aoi_id) result = { ...result, aoi_id: existing.aoi_id }; // a redelivery keeps its full scan
 
-  if (result.flagged) {
+  if (result.flagged && !district && !result.aoi_id) {
     const n = await deps.store.incrRegionPromotions(job.regionId);
-    if (n <= maxPromotions) {
-      const aoi_id = tileAoiId(job.regionId, job.index);
-      const watch: WatchEntry = {
-        aoi_id, userId: region.userId, name: `${region.name} · tile ${result.row + 1}-${result.col + 1}`,
-        coords: result.center, createdAt: now(), regionId: region.id,
-      };
-      try {
-        await deps.store.saveWatch(watch);
-        await deps.store.setAreaHistory(aoi_id, { aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, status: 'queued', updatedAt: now() });
-        await deps.enqueue({ aoi_id, coords: watch.coords, userId: watch.userId, name: watch.name, jobId: newJobId(aoi_id), regionId: region.id });
-        result = { ...result, aoi_id };
-      } catch (err) {
-        result = { ...result, reason: `Full scan not queued: ${(err as Error).message}` };
-      }
-    } else {
-      result = { ...result, reason: `Not auto-scanned: region limit of ${maxPromotions} full scans reached` };
-    }
+    result = n <= maxPromotions
+      ? await promoteTile(region, result, deps, now)
+      : { ...result, reason: `Not auto-scanned: region limit of ${maxPromotions} full scans reached` };
   }
 
   // District runs screen up to 1500 tiles: keep thumbnails only where someone will look (flagged tiles)
@@ -227,5 +257,10 @@ export async function processRegionTile(
   await deps.store.saveRegionTile(result, keepImages ? images : undefined);
   console.log(`[Region] ${job.regionId} tile ${job.index} → ${result.status}` +
     (result.lostSqKm != null ? `, ${(result.lostSqKm * 100).toFixed(2)} ha lost` : '') + (result.aoi_id ? ' → full scan' : ''));
+
+  // Autopilot: count each tile once (Kafka may redeliver); the last one starts the promotions
+  if (district && existing.status === 'queued' && (await deps.store.incrRegionDone(region.id)) >= region.tileCount) {
+    await finalizeDistrict(region, deps, now);
+  }
   return result;
 }

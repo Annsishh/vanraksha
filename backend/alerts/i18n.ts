@@ -50,6 +50,8 @@ interface Strings {
   test: string;
   /** Header label for forest-simulator alerts. Always contains "[SIMULATION]" so a forwarded message is unmistakable. */
   simulation: string;
+  /** Line for areas an Autopilot district run found ("Found by Autopilot in Bellary, Karnataka"). */
+  autopilot: (where: string) => string;
   location: string;
   report: string;
   /** Spoken parts of a voice call. */
@@ -58,6 +60,8 @@ interface Strings {
     testIntro: string;
     /** Said first on a forest-simulator call. */
     simIntro: string;
+    /** Said after the intro for an Autopilot find. */
+    autopilot: (where: string) => string;
     priority: (sev: string) => string;
     location: (lat: string, lng: string) => string;
     detailsByMessage: string;
@@ -73,12 +77,14 @@ const EN: Strings = {
   priority: 'Priority',
   test: 'TEST',
   simulation: '[SIMULATION]',
+  autopilot: (where) => `🤖 Found by Autopilot in ${where}`,
   location: 'Location',
   report: 'Report',
   voice: {
     intro: 'Hello. This is an automated alert from VanRakshak forest monitoring.',
     testIntro: 'Hello. This is a test alert from VanRakshak forest monitoring. No action is needed.',
     simIntro: 'Hello. This is a simulation from the VanRakshak forest simulator, not a real alert. No one needs to go to the forest.',
+    autopilot: (where) => `Found by Autopilot, which watches the whole of ${where}.`,
     priority: (sev) => `Priority: ${sev}.`,
     location: (lat, lng) => `Location: latitude ${lat}, longitude ${lng}.`,
     detailsByMessage: 'A map link has been sent to you by message.',
@@ -117,12 +123,14 @@ const HI: Strings = {
   priority: 'प्राथमिकता',
   test: 'परीक्षण',
   simulation: '[SIMULATION] अभ्यास',
+  autopilot: (where) => `🤖 Autopilot ने ${where} की निगरानी में पाया`,
   location: 'स्थान',
   report: 'रिपोर्ट',
   voice: {
     intro: 'नमस्कार। यह VanRakshak वन निगरानी की ओर से एक स्वचालित चेतावनी है।',
     testIntro: 'नमस्कार। यह VanRakshak वन निगरानी की ओर से एक परीक्षण चेतावनी है। कोई कार्रवाई आवश्यक नहीं है।',
     simIntro: 'नमस्कार। यह VanRakshak वन सिम्युलेटर का एक अभ्यास है, असली चेतावनी नहीं। किसी को जंगल जाने की आवश्यकता नहीं है।',
+    autopilot: (where) => `यह Autopilot ने पाया, जो पूरे ${where} की निगरानी करता है।`,
     priority: (sev) => `प्राथमिकता: ${sev}।`,
     location: (lat, lng) => `स्थान: अक्षांश ${lat}, देशांतर ${lng}।`,
     detailsByMessage: 'नक्शे का लिंक आपको संदेश द्वारा भेजा गया है।',
@@ -161,12 +169,14 @@ const KN: Strings = {
   priority: 'ಆದ್ಯತೆ',
   test: 'ಪರೀಕ್ಷೆ',
   simulation: '[SIMULATION] ಅಭ್ಯಾಸ',
+  autopilot: (where) => `🤖 Autopilot ${where} ಮೇಲ್ವಿಚಾರಣೆಯಲ್ಲಿ ಪತ್ತೆಹಚ್ಚಿದೆ`,
   location: 'ಸ್ಥಳ',
   report: 'ವರದಿ',
   voice: {
     intro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಮೇಲ್ವಿಚಾರಣೆಯಿಂದ ಬಂದ ಸ್ವಯಂಚಾಲಿತ ಎಚ್ಚರಿಕೆ.',
     testIntro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಮೇಲ್ವಿಚಾರಣೆಯಿಂದ ಬಂದ ಪರೀಕ್ಷಾ ಎಚ್ಚರಿಕೆ. ಯಾವುದೇ ಕ್ರಮದ ಅಗತ್ಯವಿಲ್ಲ.',
     simIntro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಸಿಮ್ಯುಲೇಟರ್‌ನ ಅಭ್ಯಾಸ, ನಿಜವಾದ ಎಚ್ಚರಿಕೆ ಅಲ್ಲ. ಯಾರೂ ಅರಣ್ಯಕ್ಕೆ ಹೋಗುವ ಅಗತ್ಯವಿಲ್ಲ.',
+    autopilot: (where) => `ಇದನ್ನು ಸಂಪೂರ್ಣ ${where} ಅನ್ನು ಗಮನಿಸುವ Autopilot ಪತ್ತೆಹಚ್ಚಿದೆ.`,
     priority: (sev) => `ಆದ್ಯತೆ: ${sev}.`,
     location: (lat, lng) => `ಸ್ಥಳ: ಅಕ್ಷಾಂಶ ${lat}, ರೇಖಾಂಶ ${lng}.`,
     detailsByMessage: 'ನಕ್ಷೆಯ ಲಿಂಕ್ ಅನ್ನು ನಿಮಗೆ ಸಂದೇಶದ ಮೂಲಕ ಕಳುಹಿಸಲಾಗಿದೆ.',
@@ -241,6 +251,7 @@ export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?
     : { title: e.title, body: e.message };
   const parts = [
     e.test ? s.voice.testIntro : e.simulation ? s.voice.simIntro : s.voice.intro,
+    ...(typeof e.params?.autopilot === 'string' ? [s.voice.autopilot(e.params.autopilot)] : []),
     s.voice.priority(s.severity[e.severity] ?? e.severity),
     spoken.title + (lang === 'hi' ? '।' : '.'),
     spoken.body,

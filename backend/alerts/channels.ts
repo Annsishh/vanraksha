@@ -50,10 +50,12 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
   const b = (s: string) => (html ? `<b>${esc(s)}</b>` : s);
   const icon = SEVERITY_ICON[e.severity] ?? '⚠️';
 
+  const found = typeof e.params?.autopilot === 'string' ? e.params.autopilot : null;
   if (lang === 'en') {
     return [
       `${icon} ${b(`VanRakshak ${e.simulation ? `${STRINGS.en.simulation} · ` : ''}${e.test ? 'TEST · ' : ''}${e.severity.toUpperCase()}`)}`,
       b(e.title),
+      ...(found ? [esc(STRINGS.en.autopilot(found))] : []),
       esc(e.message),
       `📍 ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,
       mapsLink(e),
@@ -68,6 +70,7 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
   return [
     `${icon} ${b(`VanRakshak ${e.simulation ? `${s.simulation} · ` : ''}${e.test ? `${s.test} · ` : ''}${loc.priorityLabel}: ${loc.severity}`)}`,
     b(loc.title),
+    ...(found ? [esc(s.autopilot(found))] : []),
     esc(loc.body),
     `📍 ${s.location}: ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,
     mapsLink(e),

@@ -74,6 +74,8 @@ export interface AreaRecord {
   name?: string;
   /** Scan of simulated imagery from the forest simulator. */
   simulation?: boolean;
+  /** Area found by an Autopilot district run. */
+  autopilot?: { district: string; state: string };
   satellite?: string;
   /** [T0, T-30, T-60] in km²; null where the window had no usable image. */
   areas?: (number | null)[];
@@ -140,6 +142,8 @@ export interface MonitoringJob {
   regionId?: string;
   /** Forest-simulator pass: the record and its alerts are labelled as a simulation. */
   simulation?: boolean;
+  /** Found by an Autopilot district run (alerts say "Found by Autopilot in <district>"). */
+  autopilot?: { district: string; state: string };
 }
 
 export const newJobId = (aoi_id: string, now = Date.now()) => `${aoi_id}:${now}:${Math.random().toString(36).slice(2, 7)}`;
@@ -291,6 +295,7 @@ export async function processMonitoringJob(job: MonitoringJob, deps: PipelineDep
     ...(job.userId ? { userId: job.userId } : {}),
     ...(job.name ? { name: job.name } : {}),
     ...(job.simulation ? { simulation: true } : {}),
+    ...(job.autopilot ? { autopilot: job.autopilot } : {}),
   };
 
   try {

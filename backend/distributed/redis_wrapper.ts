@@ -290,7 +290,7 @@ export class RedisWatcherState implements Store {
   async deleteRegion(id: string): Promise<boolean> {
     const res = await this.client.multi()
       .del(`region:${id}`).srem('regions', id)
-      .del(`region:${id}:tiles`, `region:${id}:images`, `region:${id}:promoted`)
+      .del(`region:${id}:tiles`, `region:${id}:images`, `region:${id}:promoted`, `region:${id}:done`)
       .exec();
     return Number(res?.[0]?.[1] ?? 0) > 0;
   }
@@ -323,6 +323,10 @@ export class RedisWatcherState implements Store {
   async getRegionTileImages(id: string, index: number): Promise<RegionTileImages | null> {
     const data = await this.client.hget(`region:${id}:images`, String(index));
     return data ? JSON.parse(data) : null;
+  }
+
+  async incrRegionDone(id: string): Promise<number> {
+    return this.client.incr(`region:${id}:done`);
   }
 
   async incrRegionPromotions(id: string): Promise<number> {

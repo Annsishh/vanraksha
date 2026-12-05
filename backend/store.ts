@@ -58,6 +58,8 @@ export interface WatchEntry {
   lastLegal?: LegalVerdict | null;
   /** Region scan that promoted this tile, if any. */
   regionId?: string;
+  /** Found by an Autopilot run over a district: its alerts say so. */
+  autopilot?: { regionId: string; district: string; state: string };
   /** A forest-simulator area (synthetic imagery): never rescanned with real imagery, left out of statistics. */
   simulation?: boolean;
 }
@@ -292,6 +294,8 @@ export interface Store {
   getRegionTileImages(id: string, index: number): Promise<RegionTileImages | null>;
   /** Atomically counts tiles promoted to a full scan; returns the new count. */
   incrRegionPromotions(id: string): Promise<number>;
+  /** Counts tiles screened for the first time (Autopilot promotes when it reaches tileCount). */
+  incrRegionDone(id: string): Promise<number>;
 
   saveBoundary(b: Boundary): Promise<void>;
   listBoundaries(): Promise<Boundary[]>;
@@ -336,6 +340,7 @@ export class MemoryStore implements Store {
   tiles = new Map<string, Map<number, RegionTile>>();
   tileImages = new Map<string, Map<number, RegionTileImages>>();
   promoted = new Map<string, number>();
+  regionDone = new Map<string, number>();
   boundaries = new Map<string, Boundary>();
   metrics: ScanMetric[] = [];
   counters: Record<string, number> = {};
@@ -439,6 +444,7 @@ export class MemoryStore implements Store {
   async getRegionTiles(id: string) { return [...(this.tiles.get(id)?.values() ?? [])].sort((a, b) => a.index - b.index); }
   async getRegionTileImages(id: string, index: number) { return this.tileImages.get(id)?.get(index) ?? null; }
   async incrRegionPromotions(id: string) { const n = (this.promoted.get(id) ?? 0) + 1; this.promoted.set(id, n); return n; }
+  async incrRegionDone(id: string) { const n = (this.regionDone.get(id) ?? 0) + 1; this.regionDone.set(id, n); return n; }
   async saveBoundary(b: Boundary) { this.boundaries.set(b.id, b); }
   async listBoundaries() { return [...this.boundaries.values()]; }
   async deleteBoundary(id: string) { return this.boundaries.delete(id); }

@@ -83,7 +83,8 @@ describe('promotions per region', () => {
       await processRegionTile({ kind: 'region_tile', aoi_id: tileAoiId('reg_ap', i), regionId: 'reg_ap', index: i, jobId: `j${i}` }, { store, screen, enqueue, maxPromotions: 1 });
     }
     expect(enqueue).toHaveBeenCalledTimes(3);
-    expect((await store.getRegionTile('reg_ap', 3))!.reason).toMatch(/limit of 3/);
+    // District runs promote at the end, biggest losses first; the rest say why they were skipped
+    expect((await store.getRegionTiles('reg_ap')).filter((t) => t.reason).map((t) => t.reason)).toEqual([expect.stringMatching(/smaller loss than the 3 tiles/)]);
   });
 });
 

@@ -72,7 +72,10 @@ export function evaluateScan(
       id: newId(), aoi_id: record.aoi_id, type, severity: sev, title, message: `${message}${confText}`,
       coords: record.coords!, name, createdAt,
       dedupKey: `${record.aoi_id}:${type}:${evidenceDate}`,
-      params: { where, ...params, ...(conf ? { confidence: conf.score, confirmation: conf.confirmation } : {}) },
+      params: {
+        where, ...params, ...(conf ? { confidence: conf.score, confirmation: conf.confirmation } : {}),
+        ...(record.autopilot ? { autopilot: `${record.autopilot.district}, ${record.autopilot.state}` } : {}),
+      },
       ...(record.simulation ? { simulation: true } : {}),
     });
   const trusted = trustworthyLoss(record);

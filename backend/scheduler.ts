@@ -51,8 +51,10 @@ export function dueForRescan(watches: WatchEntry[], now: Date, intervalHours = R
 /** Watch entry marked as queued (call before sending the job). */
 export const markQueued = (w: WatchEntry, now: Date): WatchEntry => ({ ...w, lastStatus: 'queued', lastQueuedAt: now.toISOString() });
 
-export const jobFor = (w: WatchEntry, jobId = newJobId(w.aoi_id)): MonitoringJob =>
-  ({ aoi_id: w.aoi_id, coords: w.coords, userId: w.userId, name: w.name, jobId });
+export const jobFor = (w: WatchEntry, jobId = newJobId(w.aoi_id)): MonitoringJob => ({
+  aoi_id: w.aoi_id, coords: w.coords, userId: w.userId, name: w.name, jobId,
+  ...(w.autopilot ? { autopilot: { district: w.autopilot.district, state: w.autopilot.state } } : {}),
+});
 
 export async function rescanSweep(deps: {
   store: Store;
