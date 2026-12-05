@@ -276,6 +276,9 @@ export interface Store {
   listRegions(): Promise<Region[]>;
   deleteRegion(id: string): Promise<boolean>;
   saveRegionTile(tile: RegionTile, images?: RegionTileImages): Promise<void>;
+  /** Saves many tiles at once (a new Autopilot run) with a single live event. */
+  saveRegionTiles(regionId: string, tiles: RegionTile[]): Promise<void>;
+  getRegionTile(id: string, index: number): Promise<RegionTile | null>;
   getRegionTiles(id: string): Promise<RegionTile[]>;
   getRegionTileImages(id: string, index: number): Promise<RegionTileImages | null>;
   /** Atomically counts tiles promoted to a full scan; returns the new count. */
@@ -415,6 +418,12 @@ export class MemoryStore implements Store {
     }
     this.emit({ type: 'region', regionId: t.regionId, index: t.index, status: t.status, at: this.stamp() });
   }
+  async saveRegionTiles(regionId: string, tiles: RegionTile[]) {
+    if (!this.tiles.has(regionId)) this.tiles.set(regionId, new Map());
+    for (const t of tiles) this.tiles.get(regionId)!.set(t.index, t);
+    if (tiles.length) this.emit({ type: 'region', regionId, index: -1, status: 'queued', at: this.stamp() });
+  }
+  async getRegionTile(id: string, index: number) { return this.tiles.get(id)?.get(index) ?? null; }
   async getRegionTiles(id: string) { return [...(this.tiles.get(id)?.values() ?? [])].sort((a, b) => a.index - b.index); }
   async getRegionTileImages(id: string, index: number) { return this.tileImages.get(id)?.get(index) ?? null; }
   async incrRegionPromotions(id: string) { const n = (this.promoted.get(id) ?? 0) + 1; this.promoted.set(id, n); return n; }

@@ -6,6 +6,7 @@ import { analyzeLandChange, sceneShifted, CHANGE_CLASSES, type ChangeClass } fro
 import { lostAreaSqKm } from './analysis/drivers';
 import { newJobId, type MonitoringJob } from './pipeline';
 import type { Store, WatchEntry } from './store';
+import type { Ring } from './legal/boundaries';
 
 // ---------------------------------------------------------------------------
 // Region scanning: a drawn rectangle is split into 1.28 km tiles (the size the
@@ -36,6 +37,15 @@ export interface Region {
   tileKm: number;
   tileCount: number;
   createdAt: string;
+  /** 'rect' = drawn rectangle (default); 'district' = Autopilot over a district polygon. */
+  kind?: 'rect' | 'district';
+  /** Autopilot: the district screened and its outline ([lng, lat] rings). */
+  district?: { id: string; name: string; state: string };
+  outline?: Ring[];
+  /** Full scans this region may start (defaults to MAX_REGION_PROMOTIONS). */
+  maxPromotions?: number;
+  /** Autopilot plan facts, shown with the run. */
+  autopilot?: { totalTiles: number; forestTiles: number; areaSqKm: number; minForest: number; landcover: string; keepWatching: boolean };
 }
 
 export type TileStatus = 'queued' | 'done' | 'no_data' | 'failed';
@@ -166,8 +176,10 @@ export async function processRegionTile(
   const now = () => (deps.now?.() ?? new Date()).toISOString();
   const region = await deps.store.getRegion(job.regionId).catch(() => null);
   if (!region) { console.warn(`[Region] Tile for unknown region ${job.regionId} dropped`); return null; }
-  const existing = (await deps.store.getRegionTiles(job.regionId)).find((t) => t.index === job.index);
+  // One tile, not the whole region: an Autopilot district can have 1500 tiles
+  const existing = await deps.store.getRegionTile(job.regionId, job.index);
   if (!existing) return null;
+  const maxPromotions = region.maxPromotions ?? deps.maxPromotions ?? MAX_PROMOTIONS;
 
   let result: RegionTile;
   let images: RegionTileImages = {};
@@ -179,7 +191,7 @@ export async function processRegionTile(
 
   if (result.flagged) {
     const n = await deps.store.incrRegionPromotions(job.regionId);
-    if (n <= (deps.maxPromotions ?? MAX_PROMOTIONS)) {
+    if (n <= maxPromotions) {
       const aoi_id = tileAoiId(job.regionId, job.index);
       const watch: WatchEntry = {
         aoi_id, userId: region.userId, name: `${region.name} · tile ${result.row + 1}-${result.col + 1}`,
@@ -194,7 +206,7 @@ export async function processRegionTile(
         result = { ...result, reason: `Full scan not queued: ${(err as Error).message}` };
       }
     } else {
-      result = { ...result, reason: `Not auto-scanned: region limit of ${deps.maxPromotions ?? MAX_PROMOTIONS} full scans reached` };
+      result = { ...result, reason: `Not auto-scanned: region limit of ${maxPromotions} full scans reached` };
     }
   }
 

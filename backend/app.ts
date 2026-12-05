@@ -35,8 +35,8 @@ export interface AppDeps {
   store: Store;
   /** Extra feature routers mounted next to the core API (feature flags decide what is passed). */
   routes?: AppRoute[];
-  /** Kafka producer; `topic` defaults to the monitoring-request topic. */
-  producer: { send: (message: any, topic?: string) => Promise<void> };
+  /** Kafka producer; `topic` defaults to the monitoring-request topic. `sendMany` batches (optional). */
+  producer: { send: (message: any, topic?: string) => Promise<void>; sendMany?: (messages: any[], topic?: string) => Promise<void> };
   /** Topic for region tile jobs (fan-out). */
   regionTopic?: string;
   /** Alert-event topic the notifier consumes; field dispatches are published here. */

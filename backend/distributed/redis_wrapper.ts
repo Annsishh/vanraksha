@@ -294,6 +294,19 @@ export class RedisWatcherState implements Store {
     await this.publishLive({ type: 'region', regionId: tile.regionId, index: tile.index, status: tile.status, at: this.now() });
   }
 
+  async saveRegionTiles(regionId: string, tiles: RegionTile[]): Promise<void> {
+    if (!tiles.length) return;
+    const fields: string[] = [];
+    for (const t of tiles) fields.push(String(t.index), JSON.stringify(t));
+    await this.client.hset(`region:${regionId}:tiles`, ...fields);
+    await this.publishLive({ type: 'region', regionId, index: -1, status: 'queued', at: this.now() });
+  }
+
+  async getRegionTile(id: string, index: number): Promise<RegionTile | null> {
+    const raw = await this.client.hget(`region:${id}:tiles`, String(index));
+    return raw ? JSON.parse(raw) : null;
+  }
+
   async getRegionTiles(id: string): Promise<RegionTile[]> {
     const all = await this.client.hvals(`region:${id}:tiles`);
     return all.map((r) => JSON.parse(r) as RegionTile).sort((a, b) => a.index - b.index);

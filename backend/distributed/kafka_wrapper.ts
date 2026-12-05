@@ -75,6 +75,18 @@ export class DeforestationProducer {
     });
     console.log(`[Kafka] → ${topic} (${message?.aoi_id ?? 'no aoi'})`);
   }
+
+  /** Sends many JSON messages in batches (an Autopilot district can queue 1500 tiles at once). */
+  async sendMany(messages: any[], topic: string = KAFKA_TOPIC, batchSize = 500) {
+    await this.connect();
+    for (let i = 0; i < messages.length; i += batchSize) {
+      await this.producer.send({
+        topic,
+        messages: messages.slice(i, i + batchSize).map((m) => ({ key: m?.aoi_id ? String(m.aoi_id) : undefined, value: JSON.stringify(m) })),
+      });
+    }
+    console.log(`[Kafka] → ${topic} (${messages.length} messages)`);
+  }
 }
 
 export class DeforestationConsumer {

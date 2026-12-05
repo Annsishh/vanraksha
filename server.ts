@@ -18,6 +18,7 @@ import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { buildScanDeps } from './backend/scan_deps';
 import { simRoutes } from './backend/sim/routes';
 import { autopilotRoutes } from './backend/autopilot/routes';
+import { fetchWorldCoverRasters } from './backend/autopilot/plan';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
 import { TelegramBot } from './backend/alerts/telegram_bot';
@@ -132,7 +133,9 @@ async function startServer() {
   // Forest simulator: synthetic imagery, but the real context, legal check and alerting
   const real = scan.pipelineDeps();
   const routes = [
-    ...(AUTOPILOT_ENABLED ? [autopilotRoutes({ store, producer })] : []),
+    ...(AUTOPILOT_ENABLED ? [autopilotRoutes({
+      store, producer, regionTopic: REGION_TOPIC, fetchRasters: (bbox) => fetchWorldCoverRasters(bbox, http),
+    })] : []),
     ...(SIM_ENABLED ? [simRoutes({
     store,
     real: {
