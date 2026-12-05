@@ -1,0 +1,137 @@
+import { useEffect, useState } from 'react';
+import { BellRing, CloudOff, Leaf, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
+import { useField } from './lib/useField';
+import { useGeolocation, useHeading } from './lib/device';
+import { api, getSession, setSession } from './lib/api';
+import { ago, SEVERITY_COLOR } from './lib/alerts';
+import { StartScreen } from './components/StartScreen';
+import { AlertList } from './components/AlertList';
+import { AlertDetail } from './components/AlertDetail';
+import { SignInSheet } from './components/SignInSheet';
+import { ForestBackdrop } from '../../src/components/ForestBackdrop';
+
+const STARTED_KEY = 'canopywatch.field.started';
+const AUTH_MODE_KEY = 'canopywatch.field.authMode';
+
+const routeId = () => {
+  const m = location.hash.match(/^#\/alert\/(.+)$/);
+  return m ? decodeURIComponent(m[1]) : null;
+};
+
+export default function App() {
+  const [started, setStarted] = useState(() => { try { return sessionStorage.getItem(STARTED_KEY) === '1'; } catch { return false; } });
+  const field = useField(started);
+  const [openId, setOpenId] = useState<string | null>(routeId());
+  const [auth, setAuth] = useState<{ open: boolean; signedIn: boolean } | null>(null);
+  const [signIn, setSignIn] = useState(false);
+  const { fix, error: gpsError } = useGeolocation(started);
+  const heading = useHeading(started);
+
+  // #/alert/<id> routing (also used by notification taps)
+  useEffect(() => {
+    const on = () => setOpenId(routeId());
+    window.addEventListener('hashchange', on);
+    const onMsg = (e: MessageEvent) => { if (e.data?.type === 'open-alert' && e.data.id) location.hash = `#/alert/${encodeURIComponent(e.data.id)}`; };
+    navigator.serviceWorker?.addEventListener('message', onMsg);
+    return () => { window.removeEventListener('hashchange', on); navigator.serviceWorker?.removeEventListener('message', onMsg); };
+  }, []);
+
+  // Offline the server can't say whether a PIN is needed: keep the last answer instead of guessing
+  const loadAuth = () => api.me()
+    .then((me) => {
+      try { localStorage.setItem(AUTH_MODE_KEY, me.open ? 'open' : 'pin'); } catch { /* ignore */ }
+      setAuth({ open: me.open, signedIn: me.open || (me.role === 'officer' && !!getSession()) });
+    })
+    .catch(() => setAuth((a) => {
+      if (a) return a;
+      let mode: string | null = null;
+      try { mode = localStorage.getItem(AUTH_MODE_KEY); } catch { /* ignore */ }
+      return mode ? { open: mode === 'open', signedIn: mode === 'open' || !!getSession() } : null;
+    }));
+  useEffect(() => { void loadAuth(); }, [field.connected]);
+
+  const open = (id: string) => { field.markSeen(id); location.hash = `#/alert/${encodeURIComponent(id)}`; };
+  const back = () => { if (history.length > 1 && routeId()) history.back(); else location.hash = ''; };
+
+  if (!started) {
+    return (
+      <>
+        <div className="fixed inset-0 -z-10 pointer-events-none" aria-hidden><ForestBackdrop variant="mobile" /></div>
+        <StartScreen onStart={() => { try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* ignore */ } setStarted(true); }} />
+      </>
+    );
+  }
+
+  const selected = openId ? field.alerts.find((a) => a.id === openId) : null;
+  const status = !field.online ? 'offline' : field.connected ? 'live' : 'connecting';
+
+  return (
+    <div className="min-h-dvh flex flex-col max-w-xl mx-auto">
+      <div className="fixed inset-0 -z-10 pointer-events-none" aria-hidden><ForestBackdrop variant="mobile" /></div>
+      <header className="sticky top-0 z-20 bg-[#070a08]/90 backdrop-blur border-b border-white/[0.06] px-4 py-3 flex items-center gap-3">
+        <div className="h-8 w-8 rounded-lg bg-emerald-500/15 grid place-items-center"><Leaf size={17} className="text-emerald-400" /></div>
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold leading-tight">VanRakshak Field</p>
+          <StatusLine status={status} lastSync={field.lastSync} />
+        </div>
+        {field.pending.length > 0 && <span className="chip border-amber-400/30 text-amber-200">{field.pending.length} to send</span>}
+        {auth && (
+          <button className="chip" onClick={() => (auth.open ? undefined : auth.signedIn ? (setSession(null), loadAuth()) : setSignIn(true))}
+            aria-label={auth.signedIn ? 'Officer signed in' : 'Officer sign-in'}>
+            <ShieldCheck size={12} className={auth.signedIn ? 'text-emerald-400' : 'text-white/40'} />
+            {auth.open ? 'Open' : auth.signedIn ? 'Officer' : 'Sign in'}
+          </button>
+        )}
+        <button className="p-2 -mr-2 text-white/50 active:text-white" onClick={() => { void field.refresh(); void field.flush(); }} aria-label="Sync now">
+          <RefreshCw size={16} />
+        </button>
+      </header>
+
+      {field.banner && field.banner.id !== openId && (
+        <button onClick={() => { open(field.banner!.id); field.dismissBanner(); }}
+          className="animate-slide-down fixed top-2 inset-x-2 z-30 max-w-xl mx-auto text-left rounded-2xl p-3.5 shadow-2xl flex gap-3 items-start border"
+          style={{ background: '#1a0f0c', borderColor: SEVERITY_COLOR[field.banner.severity] }}>
+          <BellRing size={20} className="shrink-0 mt-0.5 animate-pulse" style={{ color: SEVERITY_COLOR[field.banner.severity] }} />
+          <span className="flex-1 min-w-0">
+            <span className="block text-[11px] font-bold tracking-wider" style={{ color: SEVERITY_COLOR[field.banner.severity] }}>
+              NEW {field.banner.severity.toUpperCase()} ALERT · TAP TO OPEN
+            </span>
+            <span className="block text-sm font-semibold mt-0.5">{field.banner.title}</span>
+            {field.banner.dispatch?.note && <span className="block text-xs text-white/70 mt-0.5 line-clamp-2">“{field.banner.dispatch.note}”</span>}
+          </span>
+          <span role="button" aria-label="Dismiss" className="p-1 text-white/40" onClick={(e) => { e.stopPropagation(); field.dismissBanner(); }}><X size={16} /></span>
+        </button>
+      )}
+
+      <main className="flex-1 px-4 py-4">
+        {selected
+          ? <AlertDetail alert={selected} field={field} fix={fix} gpsError={gpsError} heading={heading} onBack={back}
+              needSignIn={!!auth && !auth.signedIn} onSignIn={() => setSignIn(true)} />
+          : openId && field.ready
+            ? <div className="card p-4 text-sm text-white/60">This alert is not on this phone. <button className="text-emerald-300 underline" onClick={back}>Back to list</button></div>
+            : <AlertList field={field} fix={fix} onOpen={open} />}
+      </main>
+
+      <footer className="px-4 pb-4 pt-2 text-[11px] text-white/35 text-center">
+        {field.alerts.length} alerts · {field.savedImages.size} with images saved on this phone
+        {!field.persistent && field.ready && ' · offline storage unavailable in this browser mode'}
+        {field.syncError && field.online && <span className="block text-amber-300/70">Sync: {field.syncError}</span>}
+      </footer>
+
+      {signIn && <SignInSheet onClose={() => setSignIn(false)} onDone={() => { setSignIn(false); void loadAuth(); void field.flush(); }} />}
+    </div>
+  );
+}
+
+function StatusLine({ status, lastSync }: { status: 'live' | 'connecting' | 'offline'; lastSync: string | null }) {
+  const meta = {
+    live: { dot: 'bg-emerald-400 animate-pulse', text: 'Live · alerts arrive instantly', icon: <Wifi size={11} /> },
+    connecting: { dot: 'bg-amber-400', text: 'Reconnecting…', icon: <Wifi size={11} /> },
+    offline: { dot: 'bg-white/30', text: `No signal · showing saved alerts${lastSync ? ` (synced ${ago(lastSync)})` : ''}`, icon: <CloudOff size={11} /> },
+  }[status];
+  return (
+    <p className="text-[11px] text-white/50 flex items-center gap-1.5 truncate">
+      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />{meta.text}
+    </p>
+  );
+}

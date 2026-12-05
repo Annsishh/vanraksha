@@ -1,0 +1,24 @@
+/* Scan only the phone app's own files for class names */
+@import "tailwindcss" source("../");
+
+@layer base {
+  html, body { overscroll-behavior-y: contain; }
+  body {
+    @apply bg-[#070a08] text-white antialiased;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  button { @apply select-none; }
+}
+
+@layer components {
+  .card { @apply rounded-2xl border border-white/[0.08] bg-[#0c110d]/85 backdrop-blur-sm; }
+  .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors active:scale-[0.98] disabled:opacity-40 bg-emerald-500 text-black active:bg-emerald-400; }
+  .btn-outline { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors active:scale-[0.98] disabled:opacity-40 border border-white/15 bg-[#0c110d]/75 text-white/85 active:bg-white/5; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0c110d]/80 px-2 py-0.5 text-[11px] text-white/70; }
+  .field { @apply w-full rounded-xl border border-white/10 bg-black/40 px-3 py-3 text-base text-white placeholder:text-white/30 focus:border-emerald-400/60 focus:outline-none; }
+}
+
+@keyframes slide-down { from { transform: translateY(-120%); } to { transform: translateY(0); } }
+.animate-slide-down { animation: slide-down 0.35s cubic-bezier(.2,.9,.3,1.2); }

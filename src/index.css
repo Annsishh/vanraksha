@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body {
+    @apply bg-[#070a08] text-white antialiased;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection { background: rgba(16, 185, 129, 0.35); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.16); background-clip: padding-box; }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-black transition-all hover:bg-emerald-400 hover:shadow-[0_0_24px_-4px_rgba(16,185,129,0.6)] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/40 disabled:shadow-none;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0c110d]/75 backdrop-blur-sm px-3.5 py-2 text-sm text-white/80 transition-colors hover:border-white/30 hover:bg-white/[0.05] hover:text-white disabled:opacity-50;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-white/60 transition-colors hover:bg-white/5 hover:text-white disabled:opacity-40;
+  }
+  .icon-btn {
+    @apply rounded-md p-2 text-white/50 transition-colors hover:bg-white/5 hover:text-white;
+  }
+  .input {
+    @apply w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm text-white placeholder:text-white/30 transition-colors focus:border-emerald-400/60 focus:outline-none focus:ring-2 focus:ring-emerald-400/15;
+  }
+  .section-title {
+    @apply text-3xl md:text-4xl font-bold tracking-tight;
+  }
+  .glass {
+    @apply rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.045] to-white/[0.015] backdrop-blur-md;
+    /* Solid enough that the forest backdrop never competes with the content */
+    background-color: rgba(9, 13, 10, 0.78);
+    box-shadow: inset 0 1px 0 0 rgba(255,255,255,0.05), 0 20px 40px -24px rgba(0,0,0,0.6);
+  }
+  .glass-hover { @apply transition-colors hover:border-emerald-400/25; }
+  .kbd { @apply rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-white/60; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0c110d]/80 px-2 py-0.5 text-[11px] text-white/70 backdrop-blur-sm; }
+}
+
+/* Text that sits straight on the forest backdrop gets a soft dark halo */
+.on-forest { text-shadow: 0 1px 2px rgba(0,0,0,0.55), 0 0 14px rgba(0,0,0,0.6); }
+.on-forest .btn-primary, .on-forest .btn-primary *, .on-forest input, .on-forest textarea, .on-forest select,
+.on-forest .leaflet-container, .on-forest .recharts-wrapper { text-shadow: none; }
+
+/* Full-bleed soft veil for landing sections that have no band of their own:
+   the canopy stays visible at the edges but calms down behind body text */
+.forest-veil { position: relative; isolation: isolate; }
+.forest-veil::before {
+  content: ''; position: absolute; z-index: -1; top: 0; bottom: 0; left: calc(50% - 50vw); right: calc(50% - 50vw);
+  background: linear-gradient(90deg, rgba(7,10,8,0.5), rgba(7,10,8,0.76) 20%, rgba(7,10,8,0.76) 80%, rgba(7,10,8,0.5));
+}
+
+/* Ambient background: slow-drifting aurora + faint survey grid */
+.app-bg { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; background: #070a08; }
+.app-bg::before {
+  content: ""; position: absolute; inset: -20%;
+  background:
+    radial-gradient(40% 35% at 20% 10%, rgba(16,185,129,0.13), transparent 70%),
+    radial-gradient(35% 30% at 85% 20%, rgba(51,140,237,0.08), transparent 70%),
+    radial-gradient(45% 40% at 60% 100%, rgba(210,142,5,0.06), transparent 70%);
+  animation: drift 28s ease-in-out infinite alternate;
+}
+.app-bg::after {
+  content: ""; position: absolute; inset: 0;
+  background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse at 50% 0%, black 30%, transparent 75%);
+}
+@keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes drift { from { transform: translate3d(-2%, -1%, 0) scale(1); } to { transform: translate3d(2%, 2%, 0) scale(1.06); } }
+
+.live-dot { position: relative; }
+.live-dot::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 999px; border: 1.5px solid currentColor;
+  animation: ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite; opacity: 0.6;
+}
+@keyframes ping { 75%, 100% { transform: scale(2.2); opacity: 0; } }
+
+.scan-line {
+  background: linear-gradient(90deg, transparent, rgba(16,185,129,0.9), transparent);
+  animation: sweep 1.6s ease-in-out infinite;
+}
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .app-bg::before, .live-dot::after, .scan-line { animation: none; }
+}
+
+/* Leaflet in dark UI */
+.leaflet-container { background: #0b0f0c; font-family: inherit; }
+.leaflet-control-layers, .leaflet-bar a { background: #161b17 !important; color: #e5e7eb !important; border-color: rgba(255,255,255,0.12) !important; }
+.leaflet-control-layers-expanded { color: #e5e7eb; }
+.leaflet-control-attribution { background: rgba(11,15,12,0.75) !important; color: rgba(255,255,255,0.5) !important; }
+.leaflet-control-attribution a { color: rgba(167,243,208,0.8) !important; }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #161b17; color: #e5e7eb; }
+.leaflet-tooltip { background: #161b17; color: #e5e7eb; border-color: rgba(255,255,255,0.15); }
+.leaflet-tooltip-top:before { border-top-color: #161b17; }
+
+/* Recharts in dark UI */
+.recharts-cartesian-axis-tick-value { fill: rgba(255,255,255,0.45); font-size: 11px; }
+.recharts-tooltip-cursor { fill: rgba(255,255,255,0.04); }

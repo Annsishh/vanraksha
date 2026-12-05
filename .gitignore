@@ -1,0 +1,40 @@
+# ─── Dependencies ─────────────────────────────────────────────────────────────
+node_modules/
+
+# ─── Build output ─────────────────────────────────────────────────────────────
+build/
+dist/
+dist-ssr/
+*.tsbuildinfo
+.vite/
+
+# ─── Tests / coverage ─────────────────────────────────────────────────────────
+coverage/
+.vitest/
+
+# ─── Secrets (API keys: Roboflow, FIRMS, Telegram, Twilio) ────────────────────
+.env*
+!.env.example
+*.local
+
+# ─── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ─── Caches ───────────────────────────────────────────────────────────────────
+.cache/
+.eslintcache
+
+# ─── Claude Code (personal settings, may contain permissions/tokens) ─────────
+.claude/settings.local.json
+
+# ─── Editors ──────────────────────────────────────────────────────────────────
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+
+# ─── OS files ─────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini

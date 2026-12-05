@@ -1,0 +1,5 @@
+{
+  "name": "VanRakshak",
+  "description": "Satellite forest-change monitoring for India: detects logging, mining, industrial expansion, fire and flooding, and alerts rangers.",
+  "requestFramePermissions": ["geolocation"]
+}
