@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import axios from 'axios';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -10,23 +9,13 @@ import {
   type TopicLag,
 } from './backend/distributed/kafka_wrapper';
 import { RedisWatcherState } from './backend/distributed/redis_wrapper';
-import { RedisSharedCache, cachingHttp, memo, pointKey, sha1, cacheStats } from './backend/distributed/shared_cache';
-import {
-  fetchTimeseriesImages, fetchBands, findRecentClearPair, selectClearestScene, fetchNdviSeries, DEFAULT_AOI_SIZE_KM,
-  type HttpClient,
-} from './backend/data_fetcher/sentinel_fetcher';
-import { fetchRadarStack } from './backend/data_fetcher/sentinel1_fetcher';
+import { RedisSharedCache, cacheStats } from './backend/distributed/shared_cache';
+import { fetchBands, selectClearestScene } from './backend/data_fetcher/sentinel_fetcher';
 import { processRegionTile } from './backend/regions';
-import { detectDeforestationSegments, getRoboflowApiKey } from './backend/ai/yolo_engine';
-import { getIsroContext, stateAt } from './backend/sources/bhuvan';
-import { getOsmContext, getExposureContext } from './backend/sources/overpass';
+import { getRoboflowApiKey } from './backend/ai/yolo_engine';
 import { getFireHotspots, getFirmsKey } from './backend/sources/firms';
-import { getTerrain, getRainfall, getElevations } from './backend/sources/openmeteo';
-import { getProtectedAreas, getProtectedBoundaries } from './backend/sources/wdpa';
-import { getLandcoverReference, coverAtPoint, findItem } from './backend/sources/landcover';
-import { getBiomassCarbon } from './backend/sources/biomass';
 import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
-import { onScanComplete } from './backend/alerts/evaluate';
+import { buildScanDeps } from './backend/scan_deps';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
 import { TelegramBot } from './backend/alerts/telegram_bot';
@@ -38,9 +27,6 @@ import { mountFieldAppStatic, mountFieldAppFallback, devAllowedHosts } from './b
 import type { AlertEvent } from './backend/store';
 
 const PORT = Number(process.env.PORT) || 3000;
-/** Bands are 10 m/pixel natively → one pixel per 10 m of tile. */
-const BAND_SIZE_PX = Math.round((DEFAULT_AOI_SIZE_KM * 1000) / 10);
-const DAY = 24 * 3600;
 
 async function startServer() {
   // Fail fast on a missing/placeholder key instead of failing every job later
@@ -56,71 +42,16 @@ async function startServer() {
   const channels = defaultChannels();
   const publish = (event: AlertEvent) => producer.send(event, EVENTS_TOPIC);
 
-  // ── Speed: one Redis cache shared by every worker ─────────────────────────
-  const cache = new RedisSharedCache(store.redis);
-  const http: HttpClient = cachingHttp(axios, cache);           // immutable satellite crops
-  const lcItem = memo(cache, 'lcitem', 30 * DAY, (collection: string, c: { lat: number; lng: number }) => findItem(collection, c, http),
-    (collection, c) => `${collection}|${pointKey(c, 2)}`);
-  const detect = memo(cache, 'yolo', 30 * DAY, detectDeforestationSegments,
-    (img, geom) => `${sha1(img)}|${JSON.stringify(geom)}`);
-  const ctx = {
-    isro: memo(cache, 'isro', 30 * DAY, getIsroContext, (c) => pointKey(c)),
-    protectedAreas: memo(cache, 'wdpa', 30 * DAY, (c: { lat: number; lng: number }) => getProtectedAreas(c), (c) => pointKey(c)),
-    protectedBoundaries: memo(cache, 'wdpab', 30 * DAY, (b: Parameters<typeof getProtectedBoundaries>[0]) => getProtectedBoundaries(b)),
-    osm: memo(cache, 'osm', 7 * DAY, (c: { lat: number; lng: number }) => getOsmContext(c), (c) => pointKey(c)),
-    exposure: memo(cache, 'exposure', 7 * DAY, (c: { lat: number; lng: number }) => getExposureContext(c), (c) => pointKey(c)),
-    terrain: memo(cache, 'terrain', 30 * DAY, (c: { lat: number; lng: number }) => getTerrain(c), (c) => pointKey(c)),
-    rainfall: memo(cache, 'rain', 3 * 3600, (c: { lat: number; lng: number }) => getRainfall(c), (c) => pointKey(c, 2)),
-    elevations: memo(cache, 'elev', 30 * DAY, (p: { lat: number; lng: number }[]) => getElevations(p)),
-    biomass: memo(cache, 'biomass', 365 * DAY, (b: Parameters<typeof getBiomassCarbon>[0]) => getBiomassCarbon(b, http)),
-    coverAt: memo(cache, 'cover', 30 * DAY, (c: { lat: number; lng: number }) => coverAtPoint(c, http, lcItem), (c) => pointKey(c)),
-    stateAt: memo(cache, 'state', 365 * DAY, (c: { lat: number; lng: number }) => stateAt(c), (c) => pointKey(c, 2)),
-  };
+  // ── Real scan dependencies (shared Redis cache, context sources, alerting) ─
+  // Built once and shared by the scan worker and the forest simulator.
+  const scan = buildScanDeps({ store, cache: new RedisSharedCache(store.redis), publish });
+  const { http, ctx } = scan;
 
   // Scan worker: consumes monitoring jobs and runs the full pipeline.
   // processMonitoringJob never throws — failures are stored as status 'failed'.
   // runJobOnce: Kafka is at-least-once; a Redis claim on jobId makes the worker idempotent.
   await scanWorker.onMessage(async (message: MonitoringJob) => {
-    const outcome = await runJobOnce(message, (id, ttl) => store.claimJob(id, ttl), async (job) => {
-      const started = Date.now();
-      return processMonitoringJob(job, {
-        fetchTimeseries: (coords) => fetchTimeseriesImages(coords, {}, http),
-        detect,
-        fetchBands: (sceneId, bbox) => fetchBands(sceneId, bbox, BAND_SIZE_PX, http),
-        fetchRecentPair: (coords) => findRecentClearPair(coords, {}, http),
-        fetchRadar: (coords) => fetchRadarStack(coords, {}, http),
-        fetchLandcover: (coords, bbox, size) => getLandcoverReference(coords, bbox, size, http, lcItem),
-        fetchNdviSeries: (coords) => fetchNdviSeries(coords, {}, http),
-        fetchBiomass: (bbox) => ctx.biomass(bbox),
-        previousLoss: async (id) => (await store.getScanSummaries(id, 1))[0]?.lostSqKm ?? null,
-        bandSizePx: BAND_SIZE_PX,
-        onProgress: (aoi_id, progress) => {
-          void store.publishLive({ type: 'scan', aoi_id, status: 'processing', progress, at: new Date().toISOString() });
-        },
-        store,
-        context: {
-          isro: (coords, corners) => ctx.isro(coords, corners),
-          protectedAreas: ctx.protectedAreas,
-          osm: ctx.osm,
-          fires: (coords) => getFireHotspots(coords),
-          terrain: ctx.terrain,
-          rainfall: ctx.rainfall,
-          exposure: ctx.exposure,
-          elevations: ctx.elevations,
-          protectedBoundaries: ctx.protectedBoundaries,
-          userBoundaries: (bbox) => store.boundariesIn(bbox),
-        },
-        afterScan: async (record) => {
-          const ms = record.timings?.total ?? Date.now() - started;
-          const status = record.status === 'done' ? 'done' : 'failed';
-          await Promise.all([
-            store.recordScanMetric({ aoi_id: record.aoi_id, at: new Date().toISOString(), status, ms, timings: record.timings, priority: record.priority }),
-            store.incrCounter(status === 'done' ? 'scans_done' : 'scans_failed'),
-          ]).catch((err) => console.warn('[Metrics] could not record scan:', err.message));
-          await onScanComplete(record, { store, publisher: { publish } });
-        },
-      });
-    });
+    const outcome = await runJobOnce(message, (id, ttl) => store.claimJob(id, ttl), (job) => processMonitoringJob(job, scan.pipelineDeps()));
     if (outcome === 'duplicate') await store.incrCounter('duplicates_skipped').catch(() => {});
   });
 
