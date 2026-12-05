@@ -1,4 +1,5 @@
 import express from 'express';
+import { getTwiml } from './alerts/voice_twiml';
 import cors from 'cors';
 import { networkInterfaces } from 'os';
 import multer from 'multer';
@@ -380,6 +381,13 @@ export function createApp(deps: AppDeps) {
   });
 
   // Before/after satellite crops for one alert — the phone saves them for offline use
+  /** The script of a voice call, fetched by Twilio (random id, 30 min; see alerts/voice_twiml.ts). */
+  app.all('/api/voice/twiml/:id', (req, res) => {
+    const twiml = getTwiml(req.params.id);
+    if (!twiml) { res.status(404).type('text/xml').send('<Response><Hangup/></Response>'); return; }
+    res.type('text/xml').send(twiml);
+  });
+
   /** One alert (with its field check): the phone app fills in an alert it opened from an SMS link. */
   app.get('/api/alerts/:id', async (req, res) => {
     try {

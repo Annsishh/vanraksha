@@ -2,6 +2,8 @@ import axios from 'axios';
 import type { AlertEvent } from '../store';
 import { alsoLine, channelLanguage, localize, voiceScript, STRINGS, type Lang } from './i18n';
 import { offlineAppLink } from '../alert_link';
+import { publicBase } from './telegram_ui';
+import { storeTwiml } from './voice_twiml';
 import { actionKeyboard } from './telegram_ui';
 
 // ---------------------------------------------------------------------------
@@ -227,6 +229,7 @@ export class VoiceChannel implements Channel {
   private from: string | null;
   private to: string[];
   private voiceOverride: string | null;
+  private publicUrl: string | undefined;
   readonly minSeverity: string;
   constructor(
     env: NodeJS.ProcessEnv = process.env,
@@ -239,6 +242,7 @@ export class VoiceChannel implements Channel {
     this.from = real(env.TWILIO_VOICE_FROM) ?? real(env.TWILIO_SMS_FROM);
     this.to = (real(env.ALERT_VOICE_TO) ?? '').split(',').map((n) => n.trim()).filter(Boolean);
     this.voiceOverride = real(env.ALERT_VOICE_NAME);
+    this.publicUrl = env.PUBLIC_URL;
     this.lang = channelLanguage('voice', env);
     const min = (env.ALERT_VOICE_MIN_SEVERITY ?? 'high').trim().toLowerCase();
     this.minSeverity = min in SEVERITY_RANK ? min : 'high';
@@ -260,8 +264,11 @@ export class VoiceChannel implements Channel {
       return { channel: this.name, ok: false, detail: `voice message too long (${twiml.length} > ${MAX_TWIML} chars)` };
     }
 
+    // With a public PUBLIC_URL, Twilio fetches the script from us (trial accounts refuse inline Twiml)
+    const base = publicBase(this.publicUrl);
+    const script = base ? { Url: `${base}/api/voice/twiml/${storeTwiml(twiml)}` } : { Twiml: twiml, Timeout: '30' };
     const results = await Promise.all(this.to.map(async (to) => {
-      const body = new URLSearchParams({ To: to, From: this.from!, Twiml: twiml, Timeout: '30' });
+      const body = new URLSearchParams({ To: to, From: this.from!, ...script });
       try {
         await this.post(`https://api.twilio.com/2010-04-01/Accounts/${this.sid}/Calls.json`, body.toString(), {
           auth: { username: this.sid!, password: this.token! },
