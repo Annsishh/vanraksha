@@ -229,10 +229,10 @@ describe('API key handling', () => {
     expect(isRealKey(undefined)).toBe(false);
     expect(isRealKey('')).toBe(false);
     expect(isRealKey('your_gemini_api_key_here')).toBe(false);
-    expect(isRealKey('AIzaSyD-0123456789abcdefghijklmnopqrstu')).toBe(true);
+    expect(isRealKey('fake-test-key-not-a-real-secret')).toBe(true);
     expect(makeAssistantModel({ GEMINI_API_KEY: 'your_gemini_api_key_here' } as any)).toBeNull();
     expect(makeAssistantModel({} as any)).toBeNull();
-    expect(makeAssistantModel({ GEMINI_API_KEY: 'AIzaSyD-0123456789abcdefghijklmnopqrstu' } as any)).not.toBeNull();
+    expect(makeAssistantModel({ GEMINI_API_KEY: 'fake-test-key-not-a-real-secret' } as any)).not.toBeNull();
   });
 });
 

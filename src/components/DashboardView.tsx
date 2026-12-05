@@ -31,7 +31,7 @@ export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: str
       ]);
       return { dash, alerts, reports, series, accuracy };
     },
-    ['scan', 'alert', 'watch', 'report', 'verification', 'transfer_rejected'],
+    ['scan', 'alert', 'delivery', 'watch', 'report', 'verification', 'ack', 'escalation', 'transfer_rejected'],
   );
 
   const first = useRef(true);
@@ -166,7 +166,7 @@ export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: str
                   <p className="text-xs text-white/60">{a.message}</p>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <p className="text-[10px] text-white/40">
-                      {timeAgo(a.createdAt)} · {(a.deliveries ?? []).map((d) => `${d.channel}: ${d.ok ? 'sent' : d.detail}`).join(' · ') || 'not delivered'}
+                      {timeAgo(a.createdAt)} · {a.deliveries ? (a.deliveries.map((d) => `${d.channel}: ${d.ok ? 'sent' : d.detail}`).join(' · ') || 'not delivered') : 'sending…'}
                     </p>
                     <div className="flex items-center gap-2 flex-wrap">
                       {a.transferRejection && <RejectionTag r={a.transferRejection} />}
@@ -213,6 +213,7 @@ function AlertMap({ dash, reports, onOpen }: { dash: DashboardSummary; reports: 
 const EVENT_TEXT: Record<LiveEvent['type'], (e: any) => string> = {
   scan: (e) => (e.progress ? `${e.aoi_id}: ${e.progress.stage} (${e.progress.step}/${e.progress.total})` : `${e.aoi_id} → ${e.status}${e.priority ? ` · ${e.priority}` : ''}`),
   alert: (e) => `${e.alert.severity.toUpperCase()} · ${e.alert.title}`,
+  delivery: (e) => `Sent · ${e.deliveries.map((d: { channel: string; ok: boolean; detail?: string }) => `${d.channel} ${d.ok ? '✓' : `✗ ${d.detail ?? ''}`}`).join(' · ') || 'no channels'} · ${e.alertId}`,
   watch: (e) => `Watchlist updated · ${e.aoi_id}`,
   region: (e) => `Region ${e.regionId} tile ${e.index} → ${e.status}`,
   report: (e) => `New citizen report ${e.id}`,
@@ -226,7 +227,7 @@ const EVENT_COLOR: Partial<Record<LiveEvent['type'], string>> = { alert: '#f18a5
 /** Rolling feed of everything happening across the system, straight off the event stream. */
 function ActivityFeed({ onOpen, seed }: { onOpen: (id: string) => void; seed: LiveEvent[] }) {
   const [events, setEvents] = useState<LiveEvent[]>(seed);
-  useLiveEvent(['scan', 'alert', 'watch', 'region', 'report', 'verification', 'ack', 'escalation', 'transfer_rejected'], (e) => {
+  useLiveEvent(['scan', 'alert', 'delivery', 'watch', 'region', 'report', 'verification', 'ack', 'escalation', 'transfer_rejected'], (e) => {
     // Collapse consecutive progress events for the same scan into one line
     setEvents((prev) => {
       const head = prev[0];

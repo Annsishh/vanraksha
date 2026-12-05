@@ -19,6 +19,8 @@ const HOOKS: Partial<Record<keyof Store, Hook>> = {
   pushScanSummary: (a, [id, s]) => a.enqueue('scan', () => a.addScan(id, s)),
   setLatestArea: (a, [userId, id, sqKm]) => a.enqueue('latest area', () => a.upsertLatestArea(userId, id, sqKm)),
   pushAlert: (a, [alert]) => a.enqueue('alert', () => a.upsertAlert(alert)),
+  // Alerts are pushed before the channels finish; this keeps the archived copy's delivery results
+  setAlertDeliveries: (a, _args, updated) => { if (updated) a.enqueue('alert deliveries', () => a.upsertAlert(updated)); },
   saveVerification: (a, [v]) => a.enqueue('verification', () => a.upsertVerification(v)),
   saveAck: (a, [ack]) => a.enqueue('ack', () => a.upsertAck(ack)),
   saveEscalation: (a, [e]) => a.enqueue('escalation', () => a.upsertEscalation(e)),

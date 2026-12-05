@@ -107,7 +107,7 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
     <>
       {open && (
         <div role="dialog" aria-label={t.title}
-          className="fixed bottom-20 right-4 z-[90] flex h-[min(34rem,calc(100dvh-7rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0c110d]/95 shadow-2xl shadow-black/60 backdrop-blur-md">
+          className="fixed bottom-24 right-4 z-[90] flex h-[min(34rem,calc(100dvh-8rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0c110d]/95 shadow-2xl shadow-black/60 backdrop-blur-md">
           <div className="flex items-start justify-between gap-2 border-b border-white/10 px-3 py-2.5">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold"><Bot size={15} className="text-emerald-300" /> <span className="truncate">{t.title}</span></div>
@@ -173,8 +173,8 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
         </div>
       )}
       <button type="button" onClick={() => setOpen((o) => !o)} aria-label={open ? t.close : t.open} aria-expanded={open} title={open ? t.close : t.open}
-        className="fixed bottom-4 right-4 z-[90] grid h-12 w-12 place-items-center rounded-full border border-emerald-300/30 bg-[#0c110d]/95 text-emerald-300 shadow-lg shadow-black/50 transition hover:scale-105 hover:border-emerald-300/60">
-        {open ? <X size={20} /> : <Bot size={22} />}
+        className="fixed bottom-4 right-4 z-[90] grid h-16 w-16 place-items-center rounded-full border border-emerald-300/30 bg-[#0c110d]/95 text-emerald-300 shadow-lg shadow-black/50 transition hover:scale-105 hover:border-emerald-300/60">
+        {open ? <X size={26} /> : <Bot size={30} />}
       </button>
     </>,
     document.body,

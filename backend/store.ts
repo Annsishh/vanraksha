@@ -187,6 +187,8 @@ export interface EvidenceRecord {
 export type LiveEvent =
   | { type: 'scan'; aoi_id: string; status: string; priority?: string; progress?: { stage: string; step: number; total: number }; at: string }
   | { type: 'alert'; alert: AlertEvent; at: string }
+  /** Channel results for an alert that was already published (alerts go live before Telegram/SMS/voice finish). */
+  | { type: 'delivery'; alertId: string; deliveries: NonNullable<AlertEvent['deliveries']>; at: string }
   | { type: 'watch'; aoi_id: string; at: string }
   | { type: 'region'; regionId: string; index: number; status: string; at: string }
   | { type: 'report'; id: string; at: string }
@@ -329,6 +331,8 @@ export interface Store {
   /** True the first time a job id is claimed (idempotent consumer). */
   claimJob(jobId: string, ttlSeconds: number): Promise<boolean>;
   pushAlert(alert: AlertEvent): Promise<void>;
+  /** Records the channel results of a stored alert, publishes a `delivery` live event; returns the updated alert (null if it was trimmed). */
+  setAlertDeliveries(id: string, deliveries: NonNullable<AlertEvent['deliveries']>): Promise<AlertEvent | null>;
   listAlerts(limit?: number): Promise<AlertEvent[]>;
 
   saveReport(report: CitizenReport, photo: Buffer | null): Promise<void>;
@@ -474,6 +478,11 @@ export class MemoryStore implements Store {
   }
   async claimJob(id: string, ttl: number) { return this.claimAlert(`job:${id}`, ttl); }
   async pushAlert(a: AlertEvent) { this.alerts = [a, ...this.alerts].slice(0, ALERTS_LIMIT); this.emit({ type: 'alert', alert: a, at: this.stamp() }); }
+  async setAlertDeliveries(id: string, deliveries: NonNullable<AlertEvent['deliveries']>) {
+    this.alerts = this.alerts.map((a) => (a.id === id ? { ...a, deliveries } : a));
+    this.emit({ type: 'delivery', alertId: id, deliveries, at: this.stamp() });
+    return this.alerts.find((a) => a.id === id) ?? null;
+  }
   async listAlerts(limit = ALERTS_LIMIT) { return this.alerts.slice(0, limit); }
   async saveReport(r: CitizenReport, photo: Buffer | null) {
     this.reports = [r, ...this.reports].slice(0, REPORTS_LIMIT);

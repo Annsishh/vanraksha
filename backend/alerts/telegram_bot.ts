@@ -3,6 +3,7 @@ import type { AlertEvent, CitizenReport, Store, Verification } from '../store';
 import type { Coords } from '../data_fetcher/sentinel_fetcher';
 import { rangerSummary, fmtMinutes, ESCALATE_AFTER_MINUTES } from '../ranger';
 import { actionKeyboard, displayName, escapeHtml, istTime, parseCallback, type InlineKeyboard } from './telegram_ui';
+import { shrinkPhoto } from './photo_shrink';
 
 // ---------------------------------------------------------------------------
 // Two-way Telegram bot for the rangers' group.
@@ -220,18 +221,26 @@ export class TelegramBot {
       reporterName ? `Filed by a registered citizen (${escapeHtml(reporterName)})` : 'Filed anonymously',
     ].filter(Boolean).join('\n').slice(0, 1024);
     const keyboard = { inline_keyboard: actionKeyboard({ kind: 'report', id: r.id, coords: r.coords, aoi_id: r.nearbyAois[0] }) };
-    try {
-      if (photo && r.photoMime) {
+    if (photo && r.photoMime) {
+      try {
         const form = new FormData();
         form.append('chat_id', this.deps.chatId);
         form.append('caption', caption);
         form.append('parse_mode', 'HTML');
         form.append('reply_markup', JSON.stringify(keyboard));
-        form.append('photo', new Blob([photo], { type: r.photoMime }), `report.${r.photoMime.split('/')[1] ?? 'jpg'}`);
-        await this.post(this.api('sendPhoto'), form, { timeout: 30000 });
-      } else {
-        await this.call('sendMessage', { chat_id: this.deps.chatId, text: caption, parse_mode: 'HTML', reply_markup: keyboard });
+        // Phone photos are often several MB: send a 1280 px JPEG (what Telegram shows anyway)
+        const small = shrinkPhoto(photo, r.photoMime);
+        form.append('photo', new Blob([small.data], { type: small.mime }), `report.${small.mime.split('/')[1] ?? 'jpg'}`);
+        await this.post(this.api('sendPhoto'), form, { timeout: 60000 });
+        return true;
+      } catch (err: any) {
+        // Never drop the report because the picture didn't upload — send it as text.
+        console.warn('[TelegramBot] report photo not sent, posting text only:', err?.response?.data?.description ?? err?.message);
       }
+    }
+    try {
+      const text = photo && r.photoMime ? `${caption}\n🖼 Photo couldn't be attached — open the report on the dashboard to see it.`.slice(0, 4096) : caption;
+      await this.call('sendMessage', { chat_id: this.deps.chatId, text, parse_mode: 'HTML', reply_markup: keyboard });
       return true;
     } catch (err: any) {
       console.warn('[TelegramBot] report not posted:', err?.response?.data?.description ?? err?.message);

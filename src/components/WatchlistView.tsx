@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Eye, RefreshCw, Trash2 } from 'lucide-react';
 import { api, type WatchEntry } from '../lib/api';
+import { useLiveEvent } from '../lib/live';
 import { DRIVER_META, PRIORITY_META, fmtHa, timeAgo } from '../lib/format';
 import { MapView } from './MapView';
 import { Card, PriorityBadge } from './ui';
@@ -16,7 +17,14 @@ export function WatchlistView({ onOpen, onRescan, onOpenAutopilot }: { onOpen: (
   const load = useCallback(() => {
     api.watches().then((w) => { setWatches(w); setError(null); }).catch((e) => setError(e.message));
   }, []);
-  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
+  // Live: a finished scan or a new/removed watch shows up at once (the poll is only a fallback)
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useLiveEvent(['watch', 'scan'], (e) => {
+    if (e.type === 'scan' && e.status !== 'done' && e.status !== 'failed') return; // skip per-stage progress
+    if (reloadTimer.current) clearTimeout(reloadTimer.current);
+    reloadTimer.current = setTimeout(load, 300);
+  });
 
   const sorted = [...(watches ?? [])].sort((a, b) =>
     RANK[a.lastPriority ?? 'pending'] - RANK[b.lastPriority ?? 'pending'] || (b.lastLostSqKm ?? 0) - (a.lastLostSqKm ?? 0));

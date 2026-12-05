@@ -260,6 +260,28 @@ export class RedisWatcherState implements Store {
     await this.publishLive({ type: 'alert', alert, at: this.now() });
   }
 
+  async setAlertDeliveries(id: string, deliveries: NonNullable<AlertEvent['deliveries']>): Promise<AlertEvent | null> {
+    // The alert was just pushed, so it is near the head of the list. A new alert
+    // pushed meanwhile shifts positions, so the swap happens in Lua: replace the
+    // item that is byte-for-byte the one we read, wherever it is now.
+    // (JSON is built in Node — Lua's cjson would turn [] into {}.)
+    const raw = await this.client.lrange('alerts', 0, 49);
+    const old = raw.find((r) => { try { return JSON.parse(r).id === id; } catch { return false; } });
+    const updated: AlertEvent | null = old ? { ...JSON.parse(old), deliveries } : null;
+    if (old) {
+      await this.client.eval(
+        `local items = redis.call('LRANGE', KEYS[1], 0, 59)
+         for i, item in ipairs(items) do
+           if item == ARGV[1] then redis.call('LSET', KEYS[1], i - 1, ARGV[2]) return 1 end
+         end
+         return 0`,
+        1, 'alerts', old, JSON.stringify(updated),
+      );
+    }
+    await this.publishLive({ type: 'delivery', alertId: id, deliveries, at: this.now() });
+    return updated;
+  }
+
   async listAlerts(limit = ALERTS_LIMIT): Promise<AlertEvent[]> {
     return (await this.client.lrange('alerts', 0, limit - 1)).map((r) => JSON.parse(r));
   }

@@ -424,6 +424,28 @@ describe('telegram bot', () => {
     expect(calls('sendMessage').at(-1).text).toContain('999');
   });
 
+  it('still posts a citizen report as text when the photo upload fails (e.g. a slow 1.4 MB upload timing out)', async () => {
+    const { bot, calls, post } = await setup();
+    post.mockImplementationOnce(async (url: string) => {
+      if (url.endsWith('/sendPhoto')) throw new Error('timeout of 60000ms exceeded');
+      return { data: { ok: true, result: [] } };
+    });
+    const ok = await bot.sendReport(report('rpt_photo', { photoMime: 'image/jpeg' }), Buffer.alloc(1_400_000), 'Asha');
+    expect(ok).toBe(true);
+    expect(calls('sendPhoto')).toHaveLength(1); // tried the photo first
+    const rep = calls('sendMessage')[0];
+    expect(rep.text).toContain('Citizen report');
+    expect(rep.text).toContain("Photo couldn't be attached");
+    expect(parseCallback(rep.reply_markup.inline_keyboard[0][0].callback_data)?.id).toBe('rpt_photo');
+  });
+
+  it('sends a report with a photo as one sendPhoto when the upload works', async () => {
+    const { bot, calls } = await setup();
+    expect(await bot.sendReport(report('rpt_ok', { photoMime: 'image/jpeg' }), Buffer.alloc(10), null as any)).toBe(true);
+    expect(calls('sendPhoto')).toHaveLength(1);
+    expect(calls('sendMessage')).toHaveLength(0);
+  });
+
   it('parses /scan arguments', () => {
     expect(parseScanArgs('12.5 75.8')).toEqual({ coords: { lat: 12.5, lng: 75.8 }, name: '12.5000, 75.8000' });
     expect(parseScanArgs('95, 10')).toBeNull();

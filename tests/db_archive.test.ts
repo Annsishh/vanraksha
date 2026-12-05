@@ -114,6 +114,19 @@ describe('durable(): Redis behaviour is unchanged, writes are copied', () => {
     expect(await inner.getLatestArea('u1', 'w1')).toBe(1.5);
   });
 
+  it('archives the channel results that arrive after the alert went live', async () => {
+    const { archive, store, calls } = setup();
+    const saved: AlertEvent[] = [];
+    (archive as any).upsertAlert = async (a: AlertEvent) => { calls.push('upsertAlert:' + a.id); saved.push(a); };
+    await store.pushAlert(alert('a2'));
+    await store.setAlertDeliveries('a2', [{ channel: 'telegram', ok: true }]);
+    await store.setAlertDeliveries('gone', [{ channel: 'telegram', ok: true }]); // trimmed alert → nothing to archive
+    await archive.flush();
+    expect(calls).toEqual(['upsertAlert:a2', 'upsertAlert:a2']);
+    expect(saved[0].deliveries).toBeUndefined();
+    expect(saved[1].deliveries).toEqual([{ channel: 'telegram', ok: true }]);
+  });
+
   it('reads and hot-state calls are passed through untouched and are not archived', async () => {
     const { store, archive, calls } = setup();
     await store.saveWatch(watch('w1'));

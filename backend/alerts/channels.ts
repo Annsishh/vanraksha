@@ -130,7 +130,11 @@ export class TelegramChannel implements Channel {
           ...(i === photos.length - 1 ? { caption, parse_mode: 'HTML' } : { caption: p.label }),
         }))));
         photos.forEach((p, i) => form.append(`photo${i}`, new Blob([Buffer.from(p.data, 'base64')], { type: 'image/jpeg' }), `photo${i}.jpg`));
-        await this.post(`${api}/sendMediaGroup`, form, { timeout: 30000 });
+        // A slow uplink must not cost the ranger the alert: fall back to text.
+        await this.post(`${api}/sendMediaGroup`, form, { timeout: 30000 }).catch(async (err: any) => {
+          console.warn(`[Alerts][telegram] photos not sent, sending text only: ${err?.response?.data?.description ?? err?.message}`);
+          await this.post(`${api}/sendMessage`, { chat_id: this.chatId, text: caption, parse_mode: 'HTML' }, { timeout: 15000 });
+        });
       } else {
         await this.post(`${api}/sendMessage`, { chat_id: this.chatId, text: caption, parse_mode: 'HTML' }, { timeout: 15000 });
       }

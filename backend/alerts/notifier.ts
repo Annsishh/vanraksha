@@ -33,10 +33,14 @@ export async function handleAlertEvent(
       return { sent: true, event: recorded };
     }
 
+    // Live first: the dashboard and the rangers' phones get the alert now, not
+    // after Telegram has uploaded its photos or a voice call has been placed.
+    // `deliveries` stays unset ("sending…") until the channels report back.
+    await deps.store.pushAlert(event);
     const images = await imagesFor(event, deps.store);
     const deliveries = await Promise.all(deps.channels.map((c) => c.send(event, images)));
     const recorded: AlertEvent = { ...event, deliveries };
-    await deps.store.pushAlert(recorded);
+    await deps.store.setAlertDeliveries(event.id, deliveries);
     console.log(`[Alerts] ${event.severity.toUpperCase()} ${event.type} for ${event.aoi_id} → ` +
       deliveries.map((d) => `${d.channel}:${d.ok ? 'sent' : d.detail ?? 'failed'}`).join(', '));
     return { sent: true, event: recorded };

@@ -54,7 +54,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const [result, setResult] = useState<SimPassSummary | null>(null);
   /** The pipeline's own record of the last pass (the images it compared, its change map). */
   const [record, setRecord] = useState<AreaRecord | null>(null);
-  const [deliveries, setDeliveries] = useState<Record<string, Delivery[]>>({});
+  const [deliveries, setDeliveries] = useState<Record<string, Delivery[] | undefined>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const officer = useSession();
   const painting = useRef(false);
@@ -135,12 +135,14 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const strictPa = session?.protectedAreas.find((p) => p.strict);
 
   // Live: pipeline stages of this pass, and alert deliveries as the notifier sends them
-  useLiveEvent(['scan', 'alert'], (e) => {
+  useLiveEvent(['scan', 'alert', 'delivery'], (e) => {
     if (!session) return;
     if (e.type === 'scan' && e.aoi_id === session.aoi_id && e.progress) setStage(e.progress.stage);
     if (e.type === 'alert' && e.alert.aoi_id === session.aoi_id) {
-      setDeliveries((d) => ({ ...d, [e.alert.id]: e.alert.deliveries ?? [] }));
+      setDeliveries((d) => ({ ...d, [e.alert.id]: e.alert.deliveries ?? d[e.alert.id] })); // unset = still sending
     }
+    // Alerts go live before the channels finish; results follow as `delivery`
+    if (e.type === 'delivery') setDeliveries((d) => (e.alertId in d ? { ...d, [e.alertId]: e.deliveries } : d));
   });
 
   const fail = (e: unknown) => {
@@ -447,7 +449,7 @@ const VERDICT_TEXT: Record<string, string> = {
 };
 
 function ResultCard({ result: r, record, deliveries, onClose, onOpen }: {
-  result: SimPassSummary; record: AreaRecord | null; deliveries: Record<string, Delivery[]>; onClose: () => void; onOpen: () => void;
+  result: SimPassSummary; record: AreaRecord | null; deliveries: Record<string, Delivery[] | undefined>; onClose: () => void; onOpen: () => void;
 }) {
   const p = PRIORITY_STYLE[r.priority ?? 'low'] ?? PRIORITY_STYLE.low;
   const [overlay, setOverlay] = useState(true);

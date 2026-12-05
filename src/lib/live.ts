@@ -12,7 +12,13 @@ const listeners = new Set<Listener>();
 const statusListeners = new Set<(connected: boolean) => void>();
 let source: EventSource | null = null;
 let connected = false;
-const TYPES: LiveEvent['type'][] = ['scan', 'alert', 'watch', 'region', 'report', 'verification'];
+// EventSource only delivers named events we subscribe to, so a type missing
+// here is silently dropped. `satisfies` makes the compiler list every type.
+const ALL_TYPES = {
+  scan: 1, alert: 1, delivery: 1, watch: 1, region: 1, report: 1, verification: 1, ack: 1, escalation: 1, transfer_rejected: 1,
+} satisfies Record<LiveEvent['type'], 1>;
+export const LIVE_TYPES = Object.keys(ALL_TYPES) as LiveEvent['type'][];
+const TYPES = LIVE_TYPES;
 
 function setConnected(v: boolean) {
   if (connected === v) return;
