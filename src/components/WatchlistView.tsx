@@ -5,10 +5,11 @@ import { DRIVER_META, PRIORITY_META, fmtHa, timeAgo } from '../lib/format';
 import { MapView } from './MapView';
 import { Card, PriorityBadge } from './ui';
 import { VerdictBadge } from './AdvancedChecks';
+import { AutopilotRuns } from '../autopilot/AutopilotRuns';
 
 const RANK = { critical: 0, high: 1, medium: 2, low: 3, pending: 4 } as const;
 
-export function WatchlistView({ onOpen, onRescan }: { onOpen: (aoiId: string) => void; onRescan: (aoiId: string) => void }) {
+export function WatchlistView({ onOpen, onRescan, onOpenAutopilot }: { onOpen: (aoiId: string) => void; onRescan: (aoiId: string) => void; onOpenAutopilot?: (runId: string) => void }) {
   const [watches, setWatches] = useState<WatchEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +22,9 @@ export function WatchlistView({ onOpen, onRescan }: { onOpen: (aoiId: string) =>
     RANK[a.lastPriority ?? 'pending'] - RANK[b.lastPriority ?? 'pending'] || (b.lastLostSqKm ?? 0) - (a.lastLostSqKm ?? 0));
 
   return (
-    <div className="grid lg:grid-cols-5 gap-6">
+    <div className="space-y-6">
+    {onOpenAutopilot && <AutopilotRuns onOpen={onOpenAutopilot} />}
+    <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
       <Card className="lg:col-span-3" title={`Active watchlist · ${watches?.length ?? 0} areas`} icon={<Eye size={16} />}
         action={<span className="text-[11px] text-white/40">Rescanned automatically every 24 h</span>}>
         {error && <p className="text-sm text-red-300">{error}</p>}
@@ -56,6 +59,7 @@ export function WatchlistView({ onOpen, onRescan }: { onOpen: (aoiId: string) =>
             onClick: () => onOpen(w.aoi_id),
           }))} />
       </div>
+    </div>
     </div>
   );
 }

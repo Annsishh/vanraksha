@@ -55,6 +55,10 @@ export interface Health {
 
 export interface Delivery { channel: string; ok: boolean; detail?: string; }
 
+/** Autopilot run: compact tiles for a district map (i = tile index, s = status). */
+export interface AutopilotTile { i: number; row: number; col: number; s: RegionTile['status']; lat: number; lng: number; lossHa?: number; flagged?: boolean; watchId?: string }
+export interface AutopilotStatus { region: Region; progress: RegionProgress; tiles: AutopilotTile[] }
+
 /** Autopilot: a district and its screening plan. */
 export interface DistrictSummary { id: string; name: string; state: string; bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number } }
 export interface AutopilotPlan {
@@ -162,6 +166,8 @@ export const api = {
   districts: (state: string) => request<DistrictSummary[]>(`/api/districts?state=${encodeURIComponent(state)}`),
   autopilotPlan: (districtId: string) => request<AutopilotPlan>('/api/autopilot/plan', json({ districtId })),
   autopilotStart: (districtId: string) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ districtId })),
+  autopilotRuns: () => request<{ region: Region; progress: RegionProgress; fullScans: number }[]>('/api/autopilot'),
+  autopilotStatus: (id: string) => request<AutopilotStatus>(`/api/autopilot/${encodeURIComponent(id)}`),
   ackAlert: (id: string, by?: string) => request<AlertAck>(`/api/alerts/${id}/ack`, json({ by })),
 };
 

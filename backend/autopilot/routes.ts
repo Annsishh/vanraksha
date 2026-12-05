@@ -161,6 +161,20 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
       }
     });
 
+    /** Autopilot runs (newest first) with progress — the cards on the Watchlist and Dashboard. */
+    r.get('/api/autopilot', async (_req, res) => {
+      try {
+        const runs = (await deps.store.listRegions()).filter((reg) => reg.kind === 'district').slice(0, 20);
+        res.json(await Promise.all(runs.map(async (reg) => {
+          const { outline: _o, ...region } = reg;
+          const tiles = await deps.store.getRegionTiles(reg.id);
+          return { region, progress: regionProgress(tiles), fullScans: tiles.filter((t) => t.aoi_id).length };
+        })));
+      } catch (err) {
+        res.status(503).json({ error: (err as Error).message });
+      }
+    });
+
     r.get('/api/autopilot/:id', async (req, res) => {
       try {
         const region = await deps.store.getRegion(req.params.id);
@@ -172,6 +186,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
           progress: regionProgress(tiles),
           tiles: tiles.map((t) => ({
             i: t.index, row: t.row, col: t.col, s: t.status,
+            lat: Math.round(t.center.lat * 1e5) / 1e5, lng: Math.round(t.center.lng * 1e5) / 1e5,
             ...(t.lostSqKm != null ? { lossHa: Math.round(t.lostSqKm * 10000) / 100 } : {}),
             ...(t.flagged ? { flagged: true } : {}),
             ...(t.aoi_id ? { watchId: t.aoi_id } : {}),

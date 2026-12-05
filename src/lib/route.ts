@@ -1,5 +1,5 @@
-export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'ranger' | 'system' | 'boundaries' | 'report' | 'me';
-export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'ranger', 'system', 'boundaries', 'report', 'me'];
+export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'ranger' | 'system' | 'boundaries' | 'report' | 'me' | 'autopilot';
+export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'ranger', 'system', 'boundaries', 'report', 'me', 'autopilot'];
 
 export type CitizenView = 'reports' | 'report';
 export type Route = { page: 'landing' } | { page: 'app'; tab: Tab; aoi?: string; region?: string } | { page: 'evidence'; ref: string }
@@ -22,6 +22,9 @@ export function parseRoute(hash: string): Route {
   if (area) return { page: 'app', tab: 'scan', aoi: area[1] };
   const region = hash.match(/^#\/app\/region\/([A-Za-z0-9_-]+)/);
   if (region) return { page: 'app', tab: 'region', region: region[1] };
+  // "#/app/autopilot/<run id>" → an Autopilot district run
+  const autopilot = hash.match(/^#\/app\/autopilot\/([A-Za-z0-9_-]+)/);
+  if (autopilot) return { page: 'app', tab: 'autopilot', region: autopilot[1] };
   const m = hash.match(/^#\/app(?:\/([a-z]+))?/);
   if (!m) return { page: 'landing' };
   const tab = TAB_IDS.includes(m[1] as Tab) ? (m[1] as Tab) : 'scan';

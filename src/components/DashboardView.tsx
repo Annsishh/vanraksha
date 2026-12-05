@@ -7,6 +7,7 @@ import { DRIVER_META, PRIORITY_META, fmtHa, fmtTonnes, timeAgo } from '../lib/fo
 import type { DriverType } from '../../backend/analysis/drivers';
 import { useLiveConnected, useLiveData, useLiveEvent, type LiveEvent } from '../lib/live';
 import { MapView, type MapPoint } from './MapView';
+import { AutopilotRuns } from '../autopilot/AutopilotRuns';
 import { Card, CountUp, Empty, LiveBadge, PriorityBadge, Skeleton, Stat } from './ui';
 import { BarList, PartsBar, StackedBars, TrendArea } from './charts';
 import { TestAlert } from './TestAlert';
@@ -19,7 +20,7 @@ const RANGES = [30, 60, 90] as const;
 
 interface Bundle { dash: DashboardSummary; alerts: AlertEvent[]; reports: CitizenReport[]; series: DashboardSeries; accuracy: AccuracySummary; }
 
-export function DashboardView({ onOpen }: { onOpen: (aoiId: string) => void }) {
+export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: string) => void; onOpenAutopilot?: (runId: string) => void }) {
   const [days, setDays] = useState<(typeof RANGES)[number]>(60);
   const connected = useLiveConnected();
   const { data, error, updatedAt, reload } = useLiveData<Bundle>(
@@ -73,6 +74,8 @@ export function DashboardView({ onOpen }: { onOpen: (aoiId: string) => void }) {
           value={accuracy.precision != null ? `${Math.round(accuracy.precision * 100)}%` : '—'}
           hint={accuracy.alerts.verified ? `${accuracy.alerts.verified} alert(s) checked on ground` : 'No field checks yet'} />
       </div>
+
+      {onOpenAutopilot && <AutopilotRuns onOpen={onOpenAutopilot} />}
 
       <Card title="Field phones" icon={<Smartphone size={16} />}
         subtitle="Rangers open the phone app; send them a spot and their phones buzz within a second">

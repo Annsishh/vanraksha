@@ -203,14 +203,18 @@ async function promoteTile(region: Region, tile: RegionTile, deps: TileDeps, now
 /**
  * Autopilot: once every tile of the district has been screened, the full scans
  * go to the flagged tiles that lost the most forest — not to whichever tiles
- * happened to be screened first. Tiles whose dates differ in overall brightness
- * (haze) rank after clean ones. Runs once per region (claimed in Redis).
+ * happened to be screened first. A tile whose two dates differ in overall
+ * brightness (haze, or a different leaf season) counts with half its loss: it
+ * may be overstated, but a 29 ha suspect must still beat a clean 1 ha one
+ * (the full scan checks haze itself). Runs once per region (claimed in Redis).
  */
+export const promotionScore = (t: Pick<RegionTile, 'lostSqKm' | 'shifted'>) => (t.lostSqKm ?? 0) * (t.shifted ? 0.5 : 1);
+
 async function finalizeDistrict(region: Region, deps: TileDeps, now: () => string) {
   if (!(await deps.store.claimAlert(`region-final:${region.id}`, 30 * 24 * 3600))) return;
   const max = region.maxPromotions ?? deps.maxPromotions ?? MAX_PROMOTIONS;
   const flagged = (await deps.store.getRegionTiles(region.id)).filter((t) => t.flagged && !t.aoi_id)
-    .sort((a, b) => Number(!!a.shifted) - Number(!!b.shifted) || (b.lostSqKm ?? 0) - (a.lostSqKm ?? 0));
+    .sort((a, b) => promotionScore(b) - promotionScore(a));
   for (const [k, tile] of flagged.entries()) {
     const next = k < max
       ? await promoteTile(region, tile, deps, now)

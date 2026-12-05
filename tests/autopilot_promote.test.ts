@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { processRegionTile, type Region, type RegionTile, type ScreenDeps } from '../backend/regions';
+import { processRegionTile, promotionScore, type Region, type RegionTile, type ScreenDeps } from '../backend/regions';
 import { MemoryStore } from '../backend/store';
 import { evaluateScan } from '../backend/alerts/evaluate';
 import { formatText } from '../backend/alerts/channels';
@@ -71,6 +71,14 @@ describe('district promotions', () => {
     expect(enqueue).toHaveBeenCalledTimes(3);
     await run(2); // a late duplicate after the end: no second round of promotions
     expect(enqueue).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('ranking flagged tiles', () => {
+  it('a hazy (brightness-shifted) tile counts with half its loss — a 29 ha suspect still beats a clean 1.2 ha tile', () => {
+    // Real Bellary run: the 3 biggest flagged tiles (29, 21, 12 ha) were hazy and got no full scan under a strict "clean first" rule
+    expect(promotionScore({ lostSqKm: 0.291, shifted: true })).toBeGreaterThan(promotionScore({ lostSqKm: 0.012 }));
+    expect(promotionScore({ lostSqKm: 0.06, shifted: true })).toBeLessThan(promotionScore({ lostSqKm: 0.08 }));
   });
 });
 

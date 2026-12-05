@@ -14,6 +14,7 @@ import { BoundaryView } from '../components/BoundaryView';
 import { SystemView } from '../components/SystemView';
 import { RangerView } from '../components/RangerView';
 import { MyReportsView, CitizenButton } from '../components/MyReportsView';
+import { AutopilotView } from '../autopilot/AutopilotView';
 import { OfficerButton } from '../components/Verify';
 import { LiveBadge } from '../components/ui';
 import { Logo } from './Logo';
@@ -118,11 +119,12 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
         <AnimatePresence mode="wait">
           <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
             {tab === 'scan' && <ScanView job={job} onShare={(id) => navigate(`#/app/area/${id}`)} onManageBoundaries={() => navigate('#/app/boundaries')} onOpen={open}
-              onOpenRegion={(id) => navigate(`#/app/region/${id}`)} />}
+              onOpenRegion={(id) => navigate(`#/app/autopilot/${id}`)} />}
+            {tab === 'autopilot' && region && <AutopilotView runId={region} onOpenArea={open} />}
             {tab === 'region' && <RegionView onOpenArea={open} regionId={region} onSelectRegion={(id) => navigate(`#/app/region/${id}`)} />}
             {tab === 'boundaries' && <BoundaryView />}
-            {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} />}
-            {tab === 'dashboard' && <DashboardView onOpen={open} />}
+            {tab === 'watchlist' && <WatchlistView onOpen={open} onRescan={rescan} onOpenAutopilot={(id) => navigate(`#/app/autopilot/${id}`)} />}
+            {tab === 'dashboard' && <DashboardView onOpen={open} onOpenAutopilot={(id) => navigate(`#/app/autopilot/${id}`)} />}
             {tab === 'system' && <SystemView />}
             {tab === 'report' && <ReportView onMyReports={() => navigate('#/citizen')} />}
             {tab === 'ranger' && <RangerView onOpen={open} authMode={health?.auth} />}
