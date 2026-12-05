@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { ContextSources, PipelineDeps, AreaRecord } from './pipeline';
 import { cachingHttp, memo, pointKey, sha1, type SharedCache } from './distributed/shared_cache';
+import { retryingHttp } from './distributed/retry_http';
 import {
   fetchTimeseriesImages, fetchBands, findRecentClearPair, fetchNdviSeries, DEFAULT_AOI_SIZE_KM,
   type HttpClient,
@@ -41,7 +42,8 @@ export interface ScanEnvironment {
 
 export function buildScanDeps(env: ScanEnvironment) {
   const { store, cache, publish } = env;
-  const http: HttpClient = cachingHttp(env.http ?? axios, cache); // immutable satellite crops
+  // Immutable satellite crops are cached; rate limits (429) and brief outages are retried with backoff
+  const http: HttpClient = cachingHttp(retryingHttp(env.http ?? axios), cache);
   const lcItem = memo(cache, 'lcitem', 30 * DAY, (collection: string, c: { lat: number; lng: number }) => findItem(collection, c, http),
     (collection, c) => `${collection}|${pointKey(c, 2)}`);
   const detect = memo(cache, 'yolo', 30 * DAY, detectDeforestationSegments,

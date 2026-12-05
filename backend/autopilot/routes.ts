@@ -73,6 +73,15 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
       return plan;
     };
 
+    /** A run of this district that still has tiles waiting to be screened. */
+    const runningRunFor = async (districtId: string): Promise<Region | null> => {
+      for (const reg of await deps.store.listRegions()) {
+        if (reg.kind !== 'district' || reg.district?.id !== districtId) continue;
+        if ((await deps.store.getRegionTiles(reg.id)).some((t) => t.status === 'queued')) return reg;
+      }
+      return null;
+    };
+
     const district = (req: express.Request, res: express.Response): District | null => {
       const id = typeof req.body?.districtId === 'string' ? req.body.districtId : '';
       if (!id) { res.status(400).json({ error: 'districtId is required' }); return null; }
@@ -114,6 +123,12 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
     r.post('/api/autopilot', officer, async (req, res) => {
       const d = district(req, res);
       if (!d) return;
+      // One run per district at a time (three parallel runs of one district drew HTTP 429s from Planetary Computer)
+      const running = await runningRunFor(d.id);
+      if (running) {
+        res.status(409).json({ error: `Autopilot is already screening ${d.name} — open the running run`, regionId: running.id });
+        return;
+      }
       let p: DistrictPlan;
       try { p = await planFor(d); } catch (err) { res.status(400).json({ error: (err as Error).message }); return; }
       const created = now().toISOString();
@@ -132,6 +147,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
         await deps.store.saveRegion(region);
         const tiles: RegionTile[] = p.tiles.map((t) => ({
           regionId: id, index: t.index, row: t.row, col: t.col, center: t.center, bbox: t.bbox, status: 'queued', updatedAt: created,
+          ...(t.forestMask ? { forestMask: t.forestMask } : {}),
         }));
         await deps.store.saveRegionTiles(id, tiles);
         const jobs: RegionTileJob[] = tiles.map((t) => ({ kind: 'region_tile', aoi_id: tileAoiId(id, t.index), regionId: id, index: t.index, jobId: newJobId(tileAoiId(id, t.index)) }));

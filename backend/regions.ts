@@ -2,9 +2,10 @@ import {
   DEFAULT_AOI_SIZE_KM, DEFAULT_MAX_CLOUD_FRACTION, bboxAround, buildBaselineWindow, buildTimeWindows,
   type BandStack, type BBox, type Coords, type TimeWindow, type WindowResult,
 } from './data_fetcher/sentinel_fetcher';
-import { analyzeLandChange, sceneShifted, CHANGE_CLASSES, type ChangeClass } from './analysis/land_change';
+import { analyzeLandChangeDetailed, excludeChanges, sceneShifted, CHANGE_CLASSES, type ChangeClass } from './analysis/land_change';
 import { lostAreaSqKm } from './analysis/drivers';
-import { newJobId, type MonitoringJob } from './pipeline';
+import { newJobId, resampleMask, type MonitoringJob } from './pipeline';
+import { unpackBits } from './b64';
 import type { Store, WatchEntry } from './store';
 import type { Ring } from './legal/boundaries';
 
@@ -71,7 +72,12 @@ export interface RegionTile {
   aoi_id?: string;
   reason?: string;
   updatedAt: string;
+  /** Autopilot: which ~100 m cells are forest (13 × 13 packed bits); change elsewhere is ignored. */
+  forestMask?: string;
 }
+
+/** Side of a tile's forest mask (cells) — matches FOREST_MASK_PX in autopilot/plan.ts. */
+const FOREST_MASK_PX = 13;
 
 export interface RegionTileImages { trueColor?: string | null; changeMap?: string | null; }
 
@@ -131,7 +137,7 @@ export interface ScreenDeps {
 
 /** Year-over-year spectral screen of one tile: newest clear month vs the same season last year. */
 export async function screenTile(
-  tile: Pick<RegionTile, 'regionId' | 'index' | 'row' | 'col' | 'center' | 'bbox'>,
+  tile: Pick<RegionTile, 'regionId' | 'index' | 'row' | 'col' | 'center' | 'bbox' | 'forestMask'>,
   deps: ScreenDeps
 ): Promise<{ tile: RegionTile; images: RegionTileImages }> {
   const now = deps.now?.() ?? new Date();
@@ -147,7 +153,13 @@ export async function screenTile(
   }
   const extent = { width: REGION_TILE_KM, height: REGION_TILE_KM };
   const [b, a] = await Promise.all([deps.fetchBands(before.sceneId, tile.bbox, BAND_PX), deps.fetchBands(after.sceneId, tile.bbox, BAND_PX)]);
-  const lc = analyzeLandChange(b, a, extent, { before: before.date, after: after.date }, { minNeighbours: 1 });
+  let detailed = analyzeLandChangeDetailed(b, a, extent, { before: before.date, after: after.date }, { minNeighbours: 1 });
+  // Autopilot: only count change where the land-cover map says forest (a harvested field is not forest loss)
+  if (tile.forestMask) {
+    const mask = resampleMask(unpackBits(tile.forestMask, FOREST_MASK_PX * FOREST_MASK_PX), FOREST_MASK_PX, FOREST_MASK_PX, detailed.width, detailed.height);
+    detailed = excludeChanges(detailed, (i) => mask[i] === 0, 'Not forest in ESA WorldCover (cropland, settlement or open land)');
+  }
+  const lc = detailed.result;
   const lost = lostAreaSqKm(lc, null);
   return {
     tile: {
@@ -210,7 +222,9 @@ export async function processRegionTile(
     }
   }
 
-  await deps.store.saveRegionTile(result, images);
+  // District runs screen up to 1500 tiles: keep thumbnails only where someone will look (flagged tiles)
+  const keepImages = region.kind !== 'district' || !!result.flagged;
+  await deps.store.saveRegionTile(result, keepImages ? images : undefined);
   console.log(`[Region] ${job.regionId} tile ${job.index} → ${result.status}` +
     (result.lostSqKm != null ? `, ${(result.lostSqKm * 100).toFixed(2)} ha lost` : '') + (result.aoi_id ? ' → full scan' : ''));
   return result;

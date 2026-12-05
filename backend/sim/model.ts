@@ -1,4 +1,4 @@
-import { bytesToBase64, base64ToBytes } from '../b64';
+import { bytesToBase64, base64ToBytes, packBits, unpackBits } from '../b64';
 
 // ---------------------------------------------------------------------------
 // Forest simulator — shared world model (dependency-free: imported by the API
@@ -131,17 +131,8 @@ export function makeWorld0(seed: string, forestMask?: Uint8Array): World {
 }
 
 /** A 0/1 cell mask as base64 bits (16 384 cells → ~2.7 KB). */
-export function encodeMask(mask: Uint8Array): string {
-  const bytes = new Uint8Array(Math.ceil(mask.length / 8));
-  for (let i = 0; i < mask.length; i++) if (mask[i]) bytes[i >> 3] |= 1 << (i & 7);
-  return bytesToBase64(bytes);
-}
-export function decodeMask(b64: string, n = CELLS): Uint8Array {
-  const bytes = base64ToBytes(b64);
-  const mask = new Uint8Array(n);
-  for (let i = 0; i < n; i++) mask[i] = (bytes[i >> 3] >> (i & 7)) & 1;
-  return mask;
-}
+export const encodeMask = (mask: Uint8Array): string => packBits(mask);
+export const decodeMask = (b64: string, n = CELLS): Uint8Array => unpackBits(b64, n);
 
 /** A session's starting forest (real-tile mask when it has one). */
 export const world0Of = (s: { seed: string; forestMask?: string }): World =>

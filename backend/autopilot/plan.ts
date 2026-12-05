@@ -8,6 +8,7 @@ import { rasterize } from '../legal/assess';
 import { ringsBBox, type Ring } from '../legal/boundaries';
 import { REGION_TILE_KM, type RegionBounds } from '../regions';
 import { esaKind } from '../sources/landcover';
+import { packBits } from '../b64';
 
 // ---------------------------------------------------------------------------
 // Autopilot planning: which 1.28 km tiles of a district are worth screening.
@@ -42,7 +43,12 @@ export interface PlannedTile {
   bbox: BBox;
   /** Share of the tile that ESA WorldCover maps as trees/mangrove; null = no land-cover data. */
   forestShare?: number | null;
+  /** Which ~100 m cells of the tile are forest (FOREST_MASK_PX², packed bits): screening ignores change elsewhere. */
+  forestMask?: string;
 }
+
+/** Cells per side of a tile's forest mask: 13 × ~98 m over 1.28 km, about the land-cover pixel size. */
+export const FOREST_MASK_PX = 13;
 
 export interface PolygonPlan {
   rows: number;
@@ -140,6 +146,28 @@ export function tileForestShare(tile: BBox, rasters: CoverRaster[]): number | nu
   return known ? forest / known : null;
 }
 
+/**
+ * 1 where a ~100 m cell of the tile is mostly forest (or has no land-cover
+ * data), 0 where the map says cropland, settlement or open land. Lets the
+ * district screen ignore harvests and ploughing, which otherwise look like
+ * forest loss (the first Bellary run flagged 116 of 239 tiles).
+ */
+export function tileForestMask(tile: BBox, rasters: CoverRaster[], n = FOREST_MASK_PX): Uint8Array {
+  const mask = new Uint8Array(n * n);
+  const dLng = (tile.maxLng - tile.minLng) / n, dLat = (tile.maxLat - tile.minLat) / n;
+  for (let row = 0; row < n; row++) {
+    for (let col = 0; col < n; col++) {
+      const cell: BBox = {
+        minLng: tile.minLng + col * dLng, maxLng: tile.minLng + (col + 1) * dLng,
+        maxLat: tile.maxLat - row * dLat, minLat: tile.maxLat - (row + 1) * dLat,
+      };
+      const share = tileForestShare(cell, rasters);
+      mask[row * n + col] = share == null || share >= 0.5 ? 1 : 0;
+    }
+  }
+  return mask;
+}
+
 /** Image requests (≤ 1024 px, ~100 m pixels) covering the part of `area` inside `item`. */
 export function coverCrops(item: BBox, area: BBox): { bbox: BBox; width: number; height: number }[] {
   const b: BBox = {
@@ -228,7 +256,8 @@ export async function planDistrict(input: {
     landcover = `unavailable (${(err as Error).message}) — every tile kept`;
   }
   const tiles = plan.tiles.map((t) => ({ ...t, forestShare: rasters.length ? tileForestShare(t.bbox, rasters) : null }));
-  const kept = tiles.filter((t) => t.forestShare == null || t.forestShare >= minForest);
+  const kept = tiles.filter((t) => t.forestShare == null || t.forestShare >= minForest)
+    .map((t) => (rasters.length ? { ...t, forestMask: packBits(tileForestMask(t.bbox, rasters)) } : t));
   if (kept.length > maxTiles) {
     throw new Error(`${kept.length} forest tiles to screen — the limit is ${maxTiles}. Pick a smaller district or boundary, or raise AUTOPILOT_MAX_TILES.`);
   }

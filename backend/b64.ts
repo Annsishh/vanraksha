@@ -80,3 +80,17 @@ export function utf8Decode(bytes: Uint8Array): string {
   }
   return out;
 }
+
+/** A 0/1 array as base64 bits (8 cells per byte). */
+export function packBits(mask: Uint8Array): string {
+  const bytes = new Uint8Array(Math.ceil(mask.length / 8));
+  for (let i = 0; i < mask.length; i++) if (mask[i]) bytes[i >> 3] |= 1 << (i & 7);
+  return bytesToBase64(bytes);
+}
+
+export function unpackBits(b64: string, n: number): Uint8Array {
+  const bytes = base64ToBytes(b64);
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) mask[i] = (bytes[i >> 3] >> (i & 7)) & 1;
+  return mask;
+}
