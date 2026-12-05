@@ -1,25 +1,49 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, FlaskConical, Loader2, ShieldAlert, TreePine } from 'lucide-react';
-import { fromWireEvent, makeWorld0, worldAt, type SimSessionInfo } from '../../backend/sim/model';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, FlaskConical, Hand, Loader2, RotateCcw, Satellite, ShieldAlert, TreePine, X,
+} from 'lucide-react';
+import { encodeCells, fromWireEvent, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo } from '../../backend/sim/model';
 import { api, type Health } from '../lib/api';
 import { useSession } from '../lib/auth';
+import { useLiveEvent } from '../lib/live';
 import { OfficerButton } from '../components/Verify';
-import { ForestScene } from './ForestScene';
+import { BrushRing, ForestScene, type GroundPointer } from './ForestScene';
 import { treeLayout } from './geometry';
 import { simApi, savedSessionId, saveSessionId, SimApiError } from './api';
+import { BRUSH_MAX_M, BRUSH_MIN_M, PRIORITY_STYLE, clampBrush, cutStats, deliveryText, strokeCells, withLocalCut } from './tools';
 
 // ---------------------------------------------------------------------------
 // #/sim — the 3D forest simulator. Clearly labelled SIMULATION: the forest is
 // simulated, the satellite analysis that judges it is the real pipeline.
+//
+//   1. Clear-fell trees with the brush (left-drag; right-drag turns the view)
+//   2. "Satellite pass": the cut forest becomes synthetic Sentinel-2/1 data and
+//      runs through processMonitoringJob — the same code as a real scan
+//   3. The verdict and the [SIMULATION] alerts appear; deliveries stream in live
 // ---------------------------------------------------------------------------
 
 type LoadState = { kind: 'loading' } | { kind: 'off' } | { kind: 'signin' } | { kind: 'error'; message: string } | { kind: 'ready' };
+type Tool = 'look' | 'clearfell';
+type Delivery = { channel: string; ok: boolean; detail?: string };
 
 export default function SimPage({ navigate }: { navigate: (hash: string) => void }) {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [session, setSession] = useState<SimSessionInfo | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
+  const [tool, setTool] = useState<Tool>('clearfell');
+  const [radius, setRadius] = useState(40);
+  const [cursor, setCursor] = useState<{ x: number; z: number } | null>(null);
+  /** Cells of the stroke being painted (shown at once, sent on release). */
+  const [stroke, setStroke] = useState<number[]>([]);
+  const [saving, setSaving] = useState(0);
+  const [passing, setPassing] = useState(false);
+  const [stage, setStage] = useState<string | null>(null);
+  const [result, setResult] = useState<SimPassSummary | null>(null);
+  const [deliveries, setDeliveries] = useState<Record<string, Delivery[]>>({});
+  const [notice, setNotice] = useState<string | null>(null);
   const officer = useSession();
+  const painting = useRef(false);
+  const strokeRef = useRef<Set<number>>(new Set());
 
   useEffect(() => { api.health().then(setHealth).catch(() => {}); }, []);
 
@@ -35,7 +59,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       if (id) {
         try {
           const s = await simApi.get(id);
-          if (live) { setSession(s); setState({ kind: 'ready' }); }
+          if (live) { setSession(s); setResult(s.passes[s.passes.length - 1] ?? null); setState({ kind: 'ready' }); }
           return;
         } catch { /* expired or from another server: start a new one */ }
       }
@@ -52,15 +76,98 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
 
   const world0 = useMemo(() => (session ? makeWorld0(session.seed) : null), [session?.seed]);
   const layout = useMemo(() => (world0 && session ? treeLayout(world0, session.seed) : []), [world0]);
-  // What the forest looks like now: every cut so far (cuts happen the day after the last pass)
-  const world = useMemo(
+  // The forest now: every cut so far (cuts happen the day after the last pass) + the stroke being painted
+  const saved = useMemo(
     () => (session && world0 ? worldAt(world0, session.events.map(fromWireEvent), session.clockDay + 1) : null),
     [session, world0],
   );
+  const world = useMemo(() => (saved ? withLocalCut(saved, stroke) : null), [saved, stroke]);
+  const lastPass = session?.passes[session.passes.length - 1];
+  const stats = world0 && world ? cutStats(world0, world, lastPass) : null;
   const strictPa = session?.protectedAreas.find((p) => p.strict);
 
+  // Live: pipeline stages of this pass, and alert deliveries as the notifier sends them
+  useLiveEvent(['scan', 'alert'], (e) => {
+    if (!session) return;
+    if (e.type === 'scan' && e.aoi_id === session.aoi_id && e.progress) setStage(e.progress.stage);
+    if (e.type === 'alert' && e.alert.aoi_id === session.aoi_id) {
+      setDeliveries((d) => ({ ...d, [e.alert.id]: e.alert.deliveries ?? [] }));
+    }
+  });
+
+  const fail = (e: unknown) => {
+    const err = e as SimApiError;
+    setNotice(err.status === 401 ? 'Officer sign-in needed — use “Officer sign-in” at the top right.' : err.message);
+  };
+
+  // ── painting ─────────────────────────────────────────────────────────────
+  const addAt = useCallback((x: number, z: number) => {
+    if (!saved) return;
+    const before = strokeRef.current.size;
+    for (const i of strokeCells(saved, x, z, radius)) strokeRef.current.add(i);
+    if (strokeRef.current.size !== before) setStroke([...strokeRef.current]);
+  }, [saved, radius]);
+
+  const endStroke = useCallback(async () => {
+    if (!painting.current) return;
+    painting.current = false;
+    const cells = [...strokeRef.current];
+    if (!cells.length || !session) return;
+    setSaving((n) => n + 1);
+    try {
+      const { session: next } = await simApi.cut(session.id, 'clearfell', encodeCells(cells));
+      setSession(next);
+    } catch (e) { fail(e); } finally {
+      strokeRef.current = new Set();
+      setStroke([]);
+      setSaving((n) => n - 1);
+    }
+  }, [session]);
+
+  const pointer: GroundPointer = {
+    onDown: (p, e) => {
+      if (tool === 'look' || e.button !== 0 || passing) return;
+      e.stopPropagation();
+      painting.current = true;
+      strokeRef.current = new Set();
+      addAt(p.x, p.z);
+    },
+    onMove: (p) => {
+      setCursor({ x: p.x, z: p.z });
+      if (painting.current) addAt(p.x, p.z);
+    },
+    onUp: () => { void endStroke(); },
+    onLeave: () => { setCursor(null); void endStroke(); },
+  };
+  useEffect(() => {
+    const up = () => { void endStroke(); };
+    window.addEventListener('pointerup', up);
+    return () => window.removeEventListener('pointerup', up);
+  }, [endStroke]);
+
+  // ── satellite pass ───────────────────────────────────────────────────────
+  const runPass = async () => {
+    if (!session || passing) return;
+    setPassing(true); setStage(null); setNotice(null); setResult(null);
+    try {
+      const { summary, session: next } = await simApi.pass(session.id);
+      setSession(next);
+      setResult(summary);
+      if (summary.status === 'failed') setNotice(`The pipeline could not finish: ${summary.error ?? 'unknown error'}`);
+    } catch (e) { fail(e); } finally { setPassing(false); setStage(null); }
+  };
+
+  const reset = async () => {
+    if (!session) return;
+    try {
+      const fresh = await simApi.reset(session.id);
+      saveSessionId(fresh.id);
+      setSession(fresh); setResult(null); setDeliveries({}); setNotice(null);
+    } catch (e) { fail(e); }
+  };
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#070a08] text-white overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#070a08] text-white overflow-hidden select-none">
       <header className="h-14 shrink-0 border-b border-white/10 bg-[#0b100c] px-3 md:px-5 flex items-center gap-3 z-10">
         <button onClick={() => navigate('#/app/scan')} className="flex items-center gap-1.5 text-white/60 hover:text-white text-sm shrink-0">
           <ArrowLeft size={16} /><span className="hidden sm:inline">VanRakshak</span>
@@ -72,14 +179,82 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
           <p className="text-sm font-semibold leading-tight truncate">{session?.name ?? 'Forest simulator'}</p>
           <p className="text-[11px] text-white/55 truncate">
             {session ? `${session.coords.lat.toFixed(3)}, ${session.coords.lng.toFixed(3)} · 1.28 km tile` : 'Simulated forest · real satellite analysis'}
-            {strictPa && ` · inside ${strictPa.name} (${strictPa.kind})`}
           </p>
         </div>
         <div className="ml-auto shrink-0"><OfficerButton mode={health?.auth} /></div>
       </header>
 
       <main className="relative flex-1 min-h-0">
-        {state.kind === 'ready' && world && <ForestScene world={world} layout={layout} />}
+        {state.kind === 'ready' && world && (
+          <ForestScene world={world} layout={layout} pointer={pointer} painting={tool !== 'look'}>
+            {tool !== 'look' && <BrushRing at={cursor} radius={radius} active={stroke.length > 0} />}
+          </ForestScene>
+        )}
+
+        {state.kind === 'ready' && session && stats && (
+          <>
+            {/* HUD */}
+            <div className="absolute top-3 left-3 w-[min(320px,calc(100vw-1.5rem))] rounded-xl bg-[#0c110d]/90 border border-white/10 p-3.5 space-y-2.5 shadow-2xl">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] uppercase tracking-wider text-white/50">Canopy cut</span>
+                <span className="text-[11px] text-white/50">sim day {session.clockDay} · {simDate(session.startDate, session.clockDay)}</span>
+              </div>
+              <p className="text-3xl font-bold tabular-nums leading-none">{stats.totalHa.toFixed(2)} <span className="text-base font-medium text-white/60">ha</span></p>
+              <p className="text-xs text-white/60">
+                {stats.sinceLastPassHa > 0.004 ? <><b className="text-amber-200">{stats.sinceLastPassHa.toFixed(2)} ha</b> since the last satellite pass</> : 'Nothing new since the last satellite pass'}
+                {saving > 0 && ' · saving…'}
+              </p>
+              <div className={`rounded-lg px-2.5 py-2 text-xs flex gap-2 ${strictPa ? 'bg-red-500/10 border border-red-400/30 text-red-100' : 'bg-white/5 border border-white/10 text-white/65'}`}>
+                <ShieldAlert size={14} className="shrink-0 mt-0.5" />
+                {strictPa
+                  ? <span>Inside <b>{strictPa.name}</b> ({strictPa.kind}) — strictly protected. Any clearing here is a legal matter.</span>
+                  : <span>No strictly protected area recorded at this spot (WDPA).</span>}
+              </div>
+            </div>
+
+            {/* Toolbar */}
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(760px,calc(100vw-1.5rem))] rounded-2xl bg-[#0c110d]/92 border border-white/10 p-2.5 flex flex-wrap items-center gap-2 shadow-2xl">
+              <ToolButton active={tool === 'look'} onClick={() => setTool('look')} icon={<Hand size={16} />} label="Look" hint="Drag to turn the view" />
+              <ToolButton active={tool === 'clearfell'} onClick={() => setTool('clearfell')} icon={<Axe size={16} />} label="Clear-fell" hint="Drag over the forest; right-drag turns the view" />
+              {tool === 'clearfell' && (
+                <label className="flex items-center gap-2 text-xs text-white/70 px-2">
+                  Brush
+                  <input type="range" min={BRUSH_MIN_M} max={BRUSH_MAX_M} step={5} value={radius}
+                    onChange={(e) => setRadius(clampBrush(Number(e.target.value)))} className="accent-amber-400 w-28" />
+                  <span className="tabular-nums w-10">{radius} m</span>
+                </label>
+              )}
+              <div className="ml-auto flex items-center gap-2">
+                <button onClick={reset} disabled={passing} className="btn-secondary py-2" title="Start over with a fresh forest"><RotateCcw size={15} /> Reset</button>
+                <button onClick={runPass} disabled={passing || saving > 0} className="btn-primary py-2 px-4 bg-amber-400 text-black hover:bg-amber-300">
+                  {passing ? <Loader2 size={16} className="animate-spin" /> : <Satellite size={16} />}
+                  {passing ? 'Satellite pass…' : 'Satellite pass'}
+                </button>
+              </div>
+            </div>
+
+            {passing && (
+              <div className="absolute top-3 right-3 w-[min(360px,calc(100vw-1.5rem))] rounded-xl bg-[#0c110d]/92 border border-amber-400/30 p-4 space-y-2 shadow-2xl">
+                <p className="text-sm font-semibold flex items-center gap-2"><Satellite size={16} className="text-amber-300 animate-pulse" />Sentinel-2 and Sentinel-1 passing overhead</p>
+                <p className="text-xs text-white/65">The forest is turned into synthetic satellite data and run through the <b>real</b> VanRakshak pipeline — the same code that scans real Sentinel-2.</p>
+                <p className="text-xs text-amber-200 flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" />{stage ?? 'Queued'}</p>
+              </div>
+            )}
+
+            {result && !passing && (
+              <ResultCard result={result} deliveries={deliveries} onClose={() => setResult(null)}
+                onOpen={() => navigate(`#/app/area/${session.aoi_id}`)} />
+            )}
+
+            {notice && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 max-w-md rounded-lg bg-red-500/15 border border-red-400/40 text-red-100 text-sm px-3 py-2 flex gap-2 items-start">
+                <span className="flex-1">{notice}</span>
+                <button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14} /></button>
+              </div>
+            )}
+          </>
+        )}
+
         {state.kind !== 'ready' && (
           <div className="absolute inset-0 grid place-items-center p-6">
             <div className="max-w-md text-center space-y-3">
@@ -99,6 +274,84 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
           </div>
         )}
       </main>
+    </div>
+  );
+}
+
+function ToolButton({ active, onClick, icon, label, hint }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string; hint: string }) {
+  return (
+    <button onClick={onClick} title={hint}
+      className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm border transition-colors ${active ? 'bg-amber-400/15 border-amber-400/50 text-amber-100' : 'border-white/10 text-white/70 hover:bg-white/5'}`}>
+      {icon}{label}
+    </button>
+  );
+}
+
+const VERDICT_TEXT: Record<string, string> = {
+  likely_illegal: 'Likely illegal', permitted: 'Likely permitted', unverified: 'Permit unknown', no_loss: 'No significant clearing',
+};
+
+function ResultCard({ result: r, deliveries, onClose, onOpen }: {
+  result: SimPassSummary; deliveries: Record<string, Delivery[]>; onClose: () => void; onOpen: () => void;
+}) {
+  const p = PRIORITY_STYLE[r.priority ?? 'low'] ?? PRIORITY_STYLE.low;
+  return (
+    <div className="absolute top-3 right-3 w-[min(400px,calc(100vw-1.5rem))] max-h-[calc(100%-7.5rem)] overflow-y-auto rounded-xl bg-[#0c110d]/95 border border-white/10 shadow-2xl">
+      <div className="p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <span className="rounded-md px-2 py-1 text-xs font-bold text-black" style={{ background: p.color }}>{p.label}</span>
+          <span className="text-xs text-white/55">Satellite pass · sim day {r.day} · {r.date}{r.cloudy ? ' · cloudy' : ''}</span>
+          <button className="ml-auto text-white/40 hover:text-white" onClick={onClose} aria-label="Close"><X size={15} /></button>
+        </div>
+
+        {r.legal && (
+          <div className={`rounded-lg px-3 py-2 text-sm ${r.legal.verdict === 'likely_illegal' ? 'bg-red-500/10 border border-red-400/30' : 'bg-white/5 border border-white/10'}`}>
+            <p className="font-semibold">{VERDICT_TEXT[r.legal.verdict] ?? r.legal.verdict}</p>
+            <p className="text-xs text-white/70 mt-0.5">{r.legal.headline}</p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <Fact label="Pipeline measured" value={`${r.lostHa.toFixed(2)} ha`} hint={`you cut ${r.canopyLostHa.toFixed(2)} ha`} />
+          <Fact label="Evidence score" value={r.confidence ? `${r.confidence.score}/100` : '—'} hint={r.confidence?.confirmation} />
+          <Fact label="Fresh (pass-to-pass)" value={r.recentLostHa != null ? `${r.recentLostHa.toFixed(2)} ha` : '—'} hint="last 5 days" />
+          <Fact label="Radar (Sentinel-1)" value={r.radarLossHa != null ? `${r.radarLossHa.toFixed(2)} ha` : '—'} hint="sees through cloud" />
+        </div>
+
+        {r.confidence && r.confidence.signals.length > 0 && (
+          <div className="text-xs space-y-1">
+            <p className="text-white/50 uppercase tracking-wider text-[10px]">Independent signals</p>
+            {r.confidence.signals.map((s) => <p key={s} className="flex items-center gap-1.5"><CheckCircle2 size={12} className="text-emerald-400" />{s}</p>)}
+          </div>
+        )}
+
+        {r.drivers.length > 0 && (
+          <p className="text-xs text-white/75"><span className="text-white/50">Cause: </span>{r.drivers.map((d) => `${d.label} (${d.areaHa.toFixed(2)} ha, ${d.confidence})`).join(' · ')}</p>
+        )}
+        {r.co2Tonnes != null && r.co2Tonnes > 0 && <p className="text-xs text-white/65">≈ {r.co2Tonnes.toLocaleString()} t CO₂ released (upper bound)</p>}
+
+        <div className="space-y-1.5">
+          <p className="text-[10px] uppercase tracking-wider text-white/50 flex items-center gap-1.5"><Bell size={11} />Alerts sent · labelled [SIMULATION]</p>
+          {r.alerts.length ? r.alerts.map((a) => (
+            <div key={a.id} className="rounded-lg border border-white/10 px-2.5 py-1.5">
+              <p className="text-xs font-medium">{a.title}</p>
+              <p className="text-[11px] text-white/55">{a.severity} · {deliveryText(deliveries[a.id])}</p>
+            </div>
+          )) : <p className="text-xs text-white/55">No alert — nothing the rules consider significant.</p>}
+        </div>
+
+        <button onClick={onOpen} className="btn-secondary w-full justify-center py-2 text-sm"><ExternalLink size={14} /> Open the full report</button>
+      </div>
+    </div>
+  );
+}
+
+function Fact({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-2">
+      <p className="text-[10px] uppercase tracking-wider text-white/45">{label}</p>
+      <p className="text-base font-semibold tabular-nums">{value}</p>
+      {hint && <p className="text-[10px] text-white/45">{hint}</p>}
     </div>
   );
 }

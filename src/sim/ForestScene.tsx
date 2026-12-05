@@ -207,3 +207,14 @@ export function ForestScene({ world, layout, pointer, painting, children }: Fore
     </Canvas>
   );
 }
+
+/** The clear-fell brush outline, following the pointer over the canopy. */
+export function BrushRing({ at, radius, active }: { at: { x: number; z: number } | null; radius: number; active: boolean }) {
+  if (!at) return null;
+  return (
+    <mesh position={[at.x, heightAt(at.x, at.z) + 22, at.z]} rotation-x={-Math.PI / 2} renderOrder={10}>
+      <ringGeometry args={[Math.max(1, radius - 2.5), radius, 64]} />
+      <meshBasicMaterial color={active ? '#f87171' : '#fbbf24'} transparent opacity={0.95} depthTest={false} />
+    </mesh>
+  );
+}
