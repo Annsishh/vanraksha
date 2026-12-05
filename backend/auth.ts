@@ -65,10 +65,10 @@ export function verifyCitizenToken(cfg: AuthConfig, token: string | undefined | 
   return m ? m[1] : null;
 }
 
-/** Signed-in citizen's user id for this request, if any. */
-export function citizenOf(cfg: AuthConfig, req: Request): string | null {
+/** Signed-in citizen's user id for this request, if any. `now` is the app clock (tests use a fixed one). */
+export function citizenOf(cfg: AuthConfig, req: Request, now = Date.now()): string | null {
   const h = req.headers[CITIZEN_HEADER];
-  return verifyCitizenToken(cfg, Array.isArray(h) ? h[0] : h);
+  return verifyCitizenToken(cfg, Array.isArray(h) ? h[0] : h, now);
 }
 
 /** "scrypt$<salt>$<hash>" — salted, slow on purpose. */
@@ -126,15 +126,19 @@ export const bearer = (req: Request) => {
   return h?.startsWith('Bearer ') ? h.slice(7).trim() : null;
 };
 
-/** Role of the caller; everyone is an officer while no PIN is configured. */
-export function roleOf(cfg: AuthConfig, req: Request): Role {
+/**
+ * Role of the caller; everyone is an officer while no PIN is configured.
+ * `now` must be the same clock the token was issued with (the app's), or a
+ * token issued on a test clock "expires" when the real date moves on.
+ */
+export function roleOf(cfg: AuthConfig, req: Request, now = Date.now()): Role {
   if (!cfg.pin) return 'officer';
-  return verifyToken(cfg, bearer(req)) ?? 'citizen';
+  return verifyToken(cfg, bearer(req), now) ?? 'citizen';
 }
 
-export function requireOfficer(cfg: AuthConfig) {
+export function requireOfficer(cfg: AuthConfig, now: () => number = Date.now) {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (roleOf(cfg, req) === 'officer') { next(); return; }
+    if (roleOf(cfg, req, now()) === 'officer') { next(); return; }
     res.status(401).json({ error: 'Officer sign-in required for this action' });
   };
 }

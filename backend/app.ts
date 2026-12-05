@@ -112,7 +112,8 @@ export function createApp(deps: AppDeps) {
   const app = express();
   const now = () => deps.now?.() ?? new Date();
   const auth = deps.auth ?? authConfig();
-  const officer = requireOfficer(auth);
+  const clock = () => now().getTime();
+  const officer = requireOfficer(auth, clock);
   const limiter = new LoginLimiter();
   let sseClients = 0;
   /** Open streams from the ranger phone app (/mobile-app/). */
@@ -372,7 +373,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.get('/api/auth/me', (req, res) => {
-    res.json({ role: roleOf(auth, req), open: !auth.pin });
+    res.json({ role: roleOf(auth, req, clock()), open: !auth.pin });
   });
 
   // ── Live numbers for the landing page ─────────────────────────────────────
@@ -660,7 +661,7 @@ export function createApp(deps: AppDeps) {
       }
 
       // Signed-in citizens get the report in "My reports"; anonymous reports still work
-      const userId = citizenOf(auth, req);
+      const userId = citizenOf(auth, req, clock());
       const user = userId ? await deps.store.getUser(userId) : null;
       const reporter = user?.name ?? cleanText(req.body?.reporter, 60);
       const report: CitizenReport = {
@@ -688,7 +689,7 @@ export function createApp(deps: AppDeps) {
       const [reports, verifications] = await Promise.all([deps.store.listReports(), deps.store.listVerifications()]);
       const byId = new Map(verifications.map((v) => [v.targetId, v]));
       // Public list: who filed a report (name, account id) is for officers only
-      const officer = roleOf(auth, req) === 'officer';
+      const officer = roleOf(auth, req, clock()) === 'officer';
       res.json(reports.map((r) => {
         const { reporter, userId, ...rest } = r;
         const out = officer ? r : rest;
@@ -756,7 +757,7 @@ export function createApp(deps: AppDeps) {
 
   /** The signed-in citizen's profile and every report they filed, with progress. */
   app.get('/api/citizen/me', async (req, res) => {
-    const userId = citizenOf(auth, req);
+    const userId = citizenOf(auth, req, clock());
     if (!userId) { res.status(401).json({ error: 'Sign in to see your reports' }); return; }
     try {
       const user = await deps.store.getUser(userId);

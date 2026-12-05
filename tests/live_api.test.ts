@@ -77,6 +77,17 @@ describe('officer-only API actions', () => {
     expect((await call('/api/watches/aoi_1', { method: 'DELETE', headers: h })).status).toBe(200);
   });
 
+  it('checks token expiry on the app clock, not the wall clock', async () => {
+    // Issued and checked on the same (fake) clock: valid now, expired 13 h later — whatever today's real date is
+    let t = new Date('2020-01-01T00:00:00Z');
+    const { call, post } = await start({ auth: { pin: '4821', secret: 'x' }, now: () => t });
+    const { token } = await (await post('/api/auth/login', { pin: '4821' })).json();
+    const h = { Authorization: `Bearer ${token}` };
+    expect((await (await call('/api/auth/me', { headers: h })).json()).role).toBe('officer');
+    t = new Date(t.getTime() + 13 * 3600e3);
+    expect((await (await call('/api/auth/me', { headers: h })).json()).role).toBe('citizen');
+  });
+
   it('stays open (development) when no PIN is configured', async () => {
     const { call } = await start({ auth: { pin: null, secret: 'x' } });
     expect(await (await call('/api/auth/me')).json()).toEqual({ role: 'officer', open: true });
