@@ -186,7 +186,8 @@ export default function App() {
 function StatusLine({ status, lastSync }: { status: 'live' | 'connecting' | 'offline'; lastSync: string | null }) {
   const meta = {
     live: { dot: 'bg-emerald-400 animate-pulse', text: 'Live · alerts arrive instantly', icon: <Wifi size={11} /> },
-    connecting: { dot: 'bg-amber-400', text: 'Reconnecting…', icon: <Wifi size={11} /> },
+    // Online without the live stream (e.g. behind a proxy that holds it back): the app checks every 10 s
+    connecting: { dot: 'bg-emerald-400', text: 'Online', icon: <Wifi size={11} /> },
     offline: { dot: 'bg-white/30', text: `No signal · showing saved alerts${lastSync ? ` (synced ${ago(lastSync)})` : ''}`, icon: <CloudOff size={11} /> },
   }[status];
   return (
