@@ -115,6 +115,14 @@ export interface AlertEvent {
   dispatch?: { by?: string; note?: string };
   /** Field check by an officer (merged in by the API). */
   verification?: Verification;
+  /**
+   * One scan, one message: the other alerts the same scan raised, mentioned in
+   * this alert's message and call instead of being sent on their own.
+   */
+  also?: Pick<AlertEvent, 'id' | 'type' | 'title' | 'message' | 'params'>[];
+  /** Covered by alert `groupedWith`'s message: in the feed, but no message, call, phone alarm or escalation of its own. */
+  quiet?: boolean;
+  groupedWith?: string;
   /** Officers only (merged in by the API): a relayed check for this alert that was refused, newer than any verdict. */
   transferRejection?: TransferRejection;
 }

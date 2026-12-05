@@ -161,6 +161,28 @@ export interface EventPublisher { publish(event: AlertEvent): Promise<void>; }
  * records the new baseline + history, updates the watch entry and publishes
  * alert events (to Kafka in production).
  */
+/** Which alert of a scan carries the message: most severe first, then the most telling kind. */
+const NOTIFY_ORDER: AlertType[] = ['likely_illegal', 'protected_area', 'mining', 'fire', 'industrial', 'active_deforestation',
+  'new_clearing_confirmed', 'recent_clearing', 'growth', 'radar_loss', 'field_check'];
+const SEVERITY_RANK: Record<string, number> = { critical: 3, high: 2, medium: 1, low: 0 };
+
+/**
+ * One clearing used to send 3 messages (and 3 calls): likely illegal, protected
+ * area, fresh clearing. Now the scan's main alert goes out once, naming the
+ * others ("Also flagged: …"); the others stay in the feed as their own records
+ * (verdicts, accuracy) but are `quiet`. The main alert is first in the list.
+ */
+export function groupForNotification(events: AlertEvent[]): AlertEvent[] {
+  if (events.length < 2) return events;
+  const order = (t: AlertType) => { const i = NOTIFY_ORDER.indexOf(t); return i < 0 ? NOTIFY_ORDER.length : i; };
+  const primary = [...events].sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0) || order(a.type) - order(b.type))[0];
+  const rest = events.filter((e) => e !== primary);
+  return [
+    { ...primary, also: rest.map(({ id, type, title, message, params }) => ({ id, type, title, message, ...(params ? { params } : {}) })) },
+    ...rest.map((e) => ({ ...e, quiet: true, groupedWith: primary.id })),
+  ];
+}
+
 export async function onScanComplete(
   record: AreaRecord,
   deps: { store: Store; publisher: EventPublisher; now?: () => Date; growthPct?: number }
@@ -184,7 +206,7 @@ export async function onScanComplete(
     deps.store.getWatch(record.aoi_id),
   ]);
 
-  const events = evaluateScan(record, { latestArea, lastSummary: summaries[0] ?? null }, { now, growthPct: deps.growthPct });
+  const events = groupForNotification(evaluateScan(record, { latestArea, lastSummary: summaries[0] ?? null }, { now, growthPct: deps.growthPct }));
   const summary = summaryOf(record, now.toISOString());
 
   await deps.store.setLatestArea(userId, record.aoi_id, summary.lostSqKm);

@@ -21,6 +21,18 @@ export async function handleAlertEvent(
       return { sent: false, reason: 'duplicate' };
     }
 
+    // Covered by the main alert of the same scan (same Kafka partition, handled just before)?
+    // If that one was suppressed as a duplicate, this one is new news: send it on its own.
+    if (event.quiet && event.groupedWith && !(await deps.store.listAlerts(50)).some((a) => a.id === event.groupedWith)) {
+      event = { ...event, quiet: false };
+    }
+    if (event.quiet) {
+      const recorded: AlertEvent = { ...event, deliveries: [{ channel: 'grouped', ok: true, detail: 'in the message of the main alert of this scan' }] };
+      await deps.store.pushAlert(recorded);
+      console.log(`[Alerts] ${event.severity.toUpperCase()} ${event.type} for ${event.aoi_id} → included in ${event.groupedWith}`);
+      return { sent: true, event: recorded };
+    }
+
     const images = await imagesFor(event, deps.store);
     const deliveries = await Promise.all(deps.channels.map((c) => c.send(event, images)));
     const recorded: AlertEvent = { ...event, deliveries };

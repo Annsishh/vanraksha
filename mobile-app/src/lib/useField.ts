@@ -80,8 +80,9 @@ export function useField(started: boolean) {
   }, [kv]);
 
   const announce = useCallback((list: FieldAlert[]) => {
-    if (!startedRef.current || !list.length) return;
-    const top = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    const loud = list.filter((a) => !a.quiet); // covered by the main alert of the same scan
+    if (!startedRef.current || !loud.length) return;
+    const top = [...loud].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     setBanner(top);
     alertRanger(top);
   }, []);

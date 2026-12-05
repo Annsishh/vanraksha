@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { AlertEvent } from '../store';
-import { channelLanguage, localize, voiceScript, STRINGS, type Lang } from './i18n';
+import { alsoLine, channelLanguage, localize, voiceScript, STRINGS, type Lang } from './i18n';
 import { actionKeyboard } from './telegram_ui';
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,7 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
       b(e.title),
       ...(found ? [esc(STRINGS.en.autopilot(found))] : []),
       esc(e.message),
+      ...(e.also?.length ? [esc(alsoLine(e, 'en'))] : []),
       `📍 ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,
       mapsLink(e),
       ...(appLink(e) ? [`Report: ${appLink(e)}`] : []),
@@ -72,6 +73,7 @@ export function formatText(e: AlertEvent, html = false, lang: Lang = 'en'): stri
     b(loc.title),
     ...(found ? [esc(s.autopilot(found))] : []),
     esc(loc.body),
+    ...(e.also?.length ? [esc(alsoLine(e, lang))] : []),
     `📍 ${s.location}: ${e.coords.lat.toFixed(5)}, ${e.coords.lng.toFixed(5)}`,
     mapsLink(e),
     ...(appLink(e) ? [`${s.report}: ${appLink(e)}`] : []),

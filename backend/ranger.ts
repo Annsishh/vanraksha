@@ -68,7 +68,7 @@ export function dueForEscalation(
   const answered = new Set([...acks.map((a) => a.alertId), ...verifications.map((v) => v.targetId), ...escalations.map((e) => e.alertId)]);
   return alerts.filter((a) => {
     // Simulated alerts are shown to rangers but never escalated (no senior-group post, no phone call)
-    if (a.test || a.simulation || !URGENT.includes(a.severity) || answered.has(a.id)) return false;
+    if (a.test || a.simulation || a.quiet || !URGENT.includes(a.severity) || answered.has(a.id)) return false;
     const age = minutes(a.createdAt, now);
     return age >= afterMin && age <= windowHours * 60;
   });

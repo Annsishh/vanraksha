@@ -52,6 +52,8 @@ interface Strings {
   simulation: string;
   /** Line for areas an Autopilot district run found ("Found by Autopilot in Bellary, Karnataka"). */
   autopilot: (where: string) => string;
+  /** Line naming the other alerts of the same scan. */
+  also: (titles: string) => string;
   location: string;
   report: string;
   /** Spoken parts of a voice call. */
@@ -78,6 +80,7 @@ const EN: Strings = {
   test: 'TEST',
   simulation: '[SIMULATION]',
   autopilot: (where) => `🤖 Found by Autopilot in ${where}`,
+  also: (titles) => `Also flagged in this scan: ${titles}`,
   location: 'Location',
   report: 'Report',
   voice: {
@@ -124,6 +127,7 @@ const HI: Strings = {
   test: 'परीक्षण',
   simulation: '[SIMULATION] अभ्यास',
   autopilot: (where) => `🤖 Autopilot ने ${where} की निगरानी में पाया`,
+  also: (titles) => `इसी स्कैन में यह भी मिला: ${titles}`,
   location: 'स्थान',
   report: 'रिपोर्ट',
   voice: {
@@ -170,6 +174,7 @@ const KN: Strings = {
   test: 'ಪರೀಕ್ಷೆ',
   simulation: '[SIMULATION] ಅಭ್ಯಾಸ',
   autopilot: (where) => `🤖 Autopilot ${where} ಮೇಲ್ವಿಚಾರಣೆಯಲ್ಲಿ ಪತ್ತೆಹಚ್ಚಿದೆ`,
+  also: (titles) => `ಇದೇ ಸ್ಕ್ಯಾನ್‌ನಲ್ಲಿ ಇವೂ ಕಂಡುಬಂದಿವೆ: ${titles}`,
   location: 'ಸ್ಥಳ',
   report: 'ವರದಿ',
   voice: {
@@ -243,6 +248,12 @@ export const MAX_VOICE_SCRIPT = 1500;
  * What the voice call says. Uses the spoken template even in English: the
  * English text message contains symbols (km², →, URLs) that read badly aloud.
  */
+/** "Also flagged in this scan: Protected area loss; Fresh clearing", in the channel's language. */
+export function alsoLine(e: AlertEvent, lang: Lang): string {
+  const titles = (e.also ?? []).map((c) => localize({ ...e, ...c, also: undefined } as AlertEvent, lang).title);
+  return STRINGS[lang].also(titles.join('; '));
+}
+
 export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?: boolean } = {}): string {
   const s = STRINGS[lang];
   const template = s.templates[e.type];
@@ -255,6 +266,7 @@ export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?
     s.voice.priority(s.severity[e.severity] ?? e.severity),
     spoken.title + (lang === 'hi' ? '।' : '.'),
     spoken.body,
+    ...(e.also?.length ? [`${alsoLine(e, lang)}.`] : []),
     s.voice.location(e.coords.lat.toFixed(4), e.coords.lng.toFixed(4)),
     opts.detailsByMessage ? s.voice.detailsByMessage : s.voice.detailsOnDashboard,
   ];
