@@ -197,7 +197,7 @@ describe.skipIf(!reachable)('against a real Postgres (throwaway database)', () =
     await admin.connect();
     await admin.query(`CREATE DATABASE ${dbName}`);
     pool = new pg.Pool({ connectionString: ADMIN_URL.replace(/\/[^/]*$/, `/${dbName}`), max: 3 });
-    expect(await migrate(pool as unknown as PoolLike)).toEqual(['001_init.sql']);
+    expect(await migrate(pool as unknown as PoolLike)).toEqual(migrationFiles().map((f) => f.name));
     expect(await migrate(pool as unknown as PoolLike)).toEqual([]); // idempotent
     archive = new PgArchive(pool as unknown as PoolLike, clock);
     expect((await archive.counts()).alerts).toBe(0);

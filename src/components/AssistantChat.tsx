@@ -1,12 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bot, Loader2, Mic, MicOff, Send, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Bot, History, Loader2, Mic, MicOff, Plus, Send, Square, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import {
-  AssistantError, CHAT_LANGS, LANG_LABEL, MAX_INPUT, SPEECH_LANG, assistantChat, assistantStatus, buildHistory, uiStrings,
-  type AssistantStatus, type ChatCitation, type ChatLang, type ChatMessage,
+  AssistantError, CHAT_LANGS, LANG_LABEL, MAX_INPUT, SPEECH_LANG, assistantChat, assistantSpeech, assistantStatus, buildHistory, deleteConversation,
+  listConversations, loadConversation, pickVoice, replyLang, speakableText, speechChunks, uiStrings,
+  type AssistantStatus, type ChatCitation, type ChatLang, type ChatMessage, type ConversationSummary,
 } from '../lib/assistant';
 
 const LANG_KEY = 'sentree.assistant.lang';
+const SPEAK_KEY = 'sentree.assistant.readAloud';
+const CONV_KEY = 'sentree.assistant.conversation';
+const store = {
+  get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string | null) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* private mode */ } },
+};
+
+/** Browser text-to-speech (instant, free, offline). Where it has no voice or won't start, the server voice is used. */
+const synth: SpeechSynthesis | undefined = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+/** How long browser speech may take to start before we switch to the server voice. */
+const START_TIMEOUT_MS = 1500;
+/** Chrome can garbage-collect a queued utterance and then never speak it: keep references. */
+const keepAlive: SpeechSynthesisUtterance[] = [];
+/** A 0-sample WAV: playing it inside a tap lets Safari/iOS play the real clip after the network request. */
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+let player: HTMLAudioElement | null = null;
+const getPlayer = () => (player ??= new Audio());
+/** Call inside a tap/click. */
+const unlockAudio = () => {
+  try { const a = getPlayer(); if (a.paused) { a.src = SILENT_WAV; void a.play().catch(() => {}); } } catch { /* no audio element */ }
+};
 const readLang = (): ChatLang => {
   try { const v = localStorage.getItem(LANG_KEY); return CHAT_LANGS.includes(v as ChatLang) ? (v as ChatLang) : 'auto'; } catch { return 'auto'; }
 };
@@ -28,6 +50,17 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
   const [notice, setNotice] = useState('');
+  const [conversationId, setConversationId] = useState<string | null>(() => store.get(CONV_KEY));
+  const [view, setView] = useState<'chat' | 'history'>('chat');
+  const [past, setPast] = useState<ConversationSummary[] | null>(null);
+  const [readAloud, setReadAloud] = useState(() => store.get(SPEAK_KEY) === '1');
+  const [speaking, setSpeaking] = useState<number | null>(null);
+  const [loadingVoice, setLoadingVoice] = useState<number | null>(null);
+  /** Bumped on every play/stop, so a late callback from an older one does nothing. */
+  const playId = useRef(0);
+  const clipUrl = useRef<string | null>(null);
+  /** The question being sent was dictated: answer by voice too. */
+  const dictated = useRef(false);
   const recRef = useRef<any>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -47,7 +80,142 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
-  useEffect(() => () => recRef.current?.abort?.(), []);
+  useEffect(() => () => { recRef.current?.abort?.(); synth?.cancel(); player?.pause(); }, []);
+
+  // Chrome loads its voice list only after the first getVoices() call
+  useEffect(() => { synth?.getVoices(); }, []);
+
+  // Reopen the last conversation once (the server only returns it to its owner)
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!open || restored.current) return;
+    restored.current = true;
+    if (!conversationId || messages.length) return;
+    loadConversation(conversationId).then((c) => setMessages(c.messages)).catch(() => { setConversationId(null); store.set(CONV_KEY, null); });
+  }, [open, conversationId, messages.length]);
+
+  useEffect(() => { if (!open) stopSpeaking(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stopSpeaking = () => {
+    playId.current++;
+    if (synth && (synth.speaking || synth.pending)) synth.cancel();
+    player?.pause();
+    setSpeaking(null);
+    setLoadingVoice(null);
+  };
+
+  /** Plays the reply with the server (Gemini) voice. */
+  const speakWithServer = async (text: string, index: number, id: number) => {
+    if (status?.voice === false) { setSpeaking(null); setNotice(t.noVoice); return; }
+    setSpeaking(null);
+    setLoadingVoice(index);
+    try {
+      const clip = await assistantSpeech(speakableText(text));
+      if (playId.current !== id) return;
+      const a = getPlayer();
+      if (clipUrl.current) URL.revokeObjectURL(clipUrl.current);
+      clipUrl.current = URL.createObjectURL(clip);
+      a.src = clipUrl.current;
+      a.onended = () => { if (playId.current === id) setSpeaking(null); };
+      a.onerror = () => { if (playId.current === id) { setSpeaking(null); setNotice(t.voiceFailed); } };
+      setLoadingVoice(null);
+      setSpeaking(index);
+      await a.play();
+    } catch (err) {
+      if (playId.current !== id) return;
+      setLoadingVoice(null);
+      setSpeaking(null);
+      const kind = err instanceof AssistantError ? err.kind : 'failed';
+      setNotice(kind === 'unavailable' ? t.noVoice : kind === 'offline' ? t.offline : kind === 'limited' ? (err as Error).message : t.voiceFailed);
+    }
+  };
+
+  /**
+   * Reads one reply aloud in the language it is written in. Browser voice first;
+   * the server voice when the device has no voice for that language, or when
+   * browser speech has not started within START_TIMEOUT_MS (Safari can drop it).
+   */
+  const speak = (text: string, index: number) => {
+    const id = ++playId.current;
+    if (synth && (synth.speaking || synth.pending)) synth.cancel();
+    player?.pause();
+    unlockAudio();
+    setNotice('');
+    const lang = replyLang(text);
+    const tag = SPEECH_LANG[lang];
+    const voice = synth ? pickVoice(synth.getVoices(), tag) : null;
+    const chunks = speechChunks(speakableText(text));
+    if (!chunks.length) return;
+    if (!synth || !voice) { void speakWithServer(text, index, id); return; }
+
+    let started = false;
+    const fallBack = () => {
+      if (playId.current !== id || started) return;
+      synth.cancel();
+      void speakWithServer(text, index, id);
+    };
+    setLoadingVoice(null);
+    setSpeaking(index);
+    chunks.forEach((chunk, i) => {
+      const u = new SpeechSynthesisUtterance(chunk);
+      u.lang = tag;
+      u.voice = voice;
+      u.rate = lang === 'en' ? 1 : 0.95;
+      u.onstart = () => { started = true; };
+      if (i === chunks.length - 1) u.onend = () => { if (playId.current === id) setSpeaking(null); };
+      u.onerror = (e) => {
+        if (e.error === 'interrupted' || e.error === 'canceled' || playId.current !== id) return;
+        if (!started) fallBack(); else setSpeaking(null);
+      };
+      keepAlive.push(u);
+      synth.speak(u);
+    });
+    keepAlive.splice(0, Math.max(0, keepAlive.length - 60));
+    synth.resume(); // Chrome sometimes leaves the engine paused
+    setTimeout(fallBack, START_TIMEOUT_MS);
+  };
+
+  const toggleReadAloud = () => {
+    const next = !readAloud;
+    setReadAloud(next);
+    store.set(SPEAK_KEY, next ? '1' : '0');
+    if (next) unlockAudio(); else stopSpeaking();
+  };
+
+  const newChat = () => {
+    stopSpeaking();
+    setMessages([]);
+    setConversationId(null);
+    store.set(CONV_KEY, null);
+    setView('chat');
+    setNotice('');
+  };
+
+  const showHistory = async () => {
+    stopSpeaking();
+    setView('history');
+    setPast(null);
+    try { setPast(await listConversations()); } catch { setPast([]); setNotice(t.historyFailed); }
+  };
+
+  const openPast = async (id: string) => {
+    try {
+      const c = await loadConversation(id);
+      setMessages(c.messages);
+      setConversationId(id);
+      store.set(CONV_KEY, id);
+      setView('chat');
+      setNotice('');
+    } catch { setNotice(t.historyFailed); }
+  };
+
+  const removePast = async (id: string) => {
+    try {
+      await deleteConversation(id);
+      setPast((p) => (p ?? []).filter((c) => c.id !== id));
+      if (id === conversationId) newChat();
+    } catch { setNotice(t.historyFailed); }
+  };
 
   const chooseLang = (l: ChatLang) => {
     setLang(l);
@@ -59,13 +227,21 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
     if (!message || busy) return;
     if (message.length > MAX_INPUT) { setNotice(t.tooLong); return; }
     setNotice('');
+    setView('chat');
+    const spoken = dictated.current;
+    dictated.current = false;
     const history = buildHistory(messages);
-    setMessages((m) => [...m, { role: 'user', text: message }]);
+    const replyIndex = messages.length + 1;
+    setMessages((m) => [...m, { role: 'user', text: message, ...(spoken ? { spoken: true } : {}) }]);
     setDraft('');
     setBusy(true);
+    // Safari/iOS only play sound after a tap: unlock the audio player now, inside the tap
+    if (readAloud || spoken) unlockAudio();
     try {
-      const r = await assistantChat(message, history, lang);
+      const r = await assistantChat(message, history, lang, { conversationId, spoken });
       setMessages((m) => [...m, { role: 'model', text: r.reply, citations: r.citations }]);
+      if (r.conversationId) { setConversationId(r.conversationId); store.set(CONV_KEY, r.conversationId); }
+      if (readAloud || spoken) speak(r.reply, replyIndex);
     } catch (err) {
       const kind = err instanceof AssistantError ? err.kind : 'failed';
       const text = kind === 'unavailable' ? t.unavailable : kind === 'offline' ? t.offline
@@ -85,9 +261,10 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
       rec.lang = SPEECH_LANG[lang];
       rec.interimResults = true;
       rec.continuous = false;
-      rec.onresult = (e: any) => setDraft(Array.from(e.results as ArrayLike<any>).map((r) => r[0].transcript).join(''));
+      rec.onresult = (e: any) => { dictated.current = true; setDraft(Array.from(e.results as ArrayLike<any>).map((r) => r[0].transcript).join('')); };
       rec.onerror = () => { setListening(false); setNotice(t.micDenied); };
       rec.onend = () => setListening(false);
+      stopSpeaking();
       recRef.current = rec;
       setListening(true);
       setNotice('');
@@ -113,9 +290,19 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
               <div className="flex items-center gap-1.5 text-sm font-semibold"><Bot size={15} className="text-emerald-300" /> <span className="truncate">{t.title}</span></div>
               <p className="truncate text-[11px] text-white/50">{t.subtitle}</p>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {messages.length > 0 && (
-                <button type="button" onClick={() => setMessages([])} className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white" aria-label={t.clear} title={t.clear}><Trash2 size={14} /></button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {(synth || status?.voice) && (
+                <button type="button" onClick={toggleReadAloud} aria-pressed={readAloud} title={readAloud ? t.readAloud : t.readAloudOff} aria-label={readAloud ? t.readAloud : t.readAloudOff}
+                  className={`rounded-md p-1.5 hover:bg-white/10 ${readAloud ? 'text-emerald-300' : 'text-white/50 hover:text-white'}`}>
+                  {readAloud ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                </button>
+              )}
+              {status?.history !== 'off' && (
+                <button type="button" onClick={() => (view === 'history' ? setView('chat') : void showHistory())} aria-pressed={view === 'history'} title={t.history} aria-label={t.history}
+                  className={`rounded-md p-1.5 hover:bg-white/10 ${view === 'history' ? 'text-emerald-300' : 'text-white/50 hover:text-white'}`}><History size={15} /></button>
+              )}
+              {(messages.length > 0 || view === 'history') && (
+                <button type="button" onClick={newChat} className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white" aria-label={t.newChat} title={t.newChat}><Plus size={15} /></button>
               )}
               <button type="button" onClick={() => setOpen(false)} className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white" aria-label={t.close}><X size={15} /></button>
             </div>
@@ -128,10 +315,28 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
             ))}
           </div>
 
+          {view === 'history' ? (
+            <div className="flex-1 space-y-1.5 overflow-y-auto px-3 py-3 text-sm">
+              <button type="button" onClick={() => setView('chat')} className="mb-1 flex items-center gap-1 text-xs text-white/55 hover:text-white"><ArrowLeft size={12} /> {t.back}</button>
+              {past === null && <p className="flex items-center gap-1.5 text-xs text-white/50"><Loader2 size={12} className="animate-spin" /></p>}
+              {past?.length === 0 && <p className="text-white/60">{t.noHistory}</p>}
+              {past?.map((c) => (
+                <div key={c.id} className={`flex items-center gap-1 rounded-xl border px-2.5 py-2 ${c.id === conversationId ? 'border-emerald-400/40 bg-emerald-500/10' : 'border-white/10 bg-white/[0.03]'}`}>
+                  <button type="button" onClick={() => void openPast(c.id)} className="min-w-0 flex-1 text-left">
+                    <div className="truncate text-white/90">{c.title}</div>
+                    <div className="text-[11px] text-white/45">{new Date(c.updatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} · {c.messages} {t.messagesCount}</div>
+                  </button>
+                  <button type="button" onClick={() => void removePast(c.id)} aria-label={`${t.deleteChat}: ${c.title}`} title={t.deleteChat}
+                    className="shrink-0 rounded-md p-1.5 text-white/40 hover:bg-red-500/15 hover:text-red-200"><Trash2 size={13} /></button>
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-3 text-sm" aria-live="polite">
             {messages.length === 0 && (
               <div className="space-y-2.5">
                 <p className="text-white/70">{disabled ? t.unavailable : t.empty}</p>
+                {!disabled && status?.history && status.history !== 'off' && <p className="text-[11px] text-white/45">{status.history === 'saved' ? t.savedNote : t.sessionNote}</p>}
                 {!disabled && (
                   <div className="flex flex-col items-start gap-1.5">
                     {t.suggestions.map((s) => (
@@ -145,14 +350,25 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
               <div key={i} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
                 <div className={`max-w-[88%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 ${
                   m.role === 'user' ? 'bg-emerald-500/20 text-emerald-50' : m.error ? 'border border-amber-400/30 bg-amber-500/10 text-amber-100' : 'border border-white/10 bg-white/[0.04] text-white/90'}`}>
+                  {m.role === 'user' && m.spoken && <Mic size={11} className="mr-1 inline align-[-1px] text-emerald-200/60" aria-hidden />}
                   {m.text}
                   {m.citations && m.citations.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{m.citations.map(cite)}</div>}
+                  {m.role === 'model' && !m.error && (synth || status?.voice) && (
+                    <div className="mt-1.5">
+                      <button type="button" onClick={() => (speaking === i || loadingVoice === i ? stopSpeaking() : speak(m.text, i))} aria-pressed={speaking === i || loadingVoice === i}
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${speaking === i || loadingVoice === i ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200' : 'border-white/10 text-white/55 hover:text-white'}`}>
+                        {loadingVoice === i ? <><Loader2 size={11} className="animate-spin" /> {t.loadingVoice}</>
+                          : speaking === i ? <><Square size={10} /> {t.stopListen}</> : <><Volume2 size={11} /> {t.listen}</>}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
             {busy && <p className="flex items-center gap-1.5 text-xs text-white/50"><Loader2 size={12} className="animate-spin" /> {t.thinking}</p>}
             <div ref={endRef} />
           </div>
+          )}
 
           {notice && <p className="px-3 pb-1 text-[11px] text-amber-200/90" role="status">{notice}</p>}
           <form className="flex items-end gap-1.5 border-t border-white/10 p-2.5" onSubmit={(e) => { e.preventDefault(); void send(draft); }}>

@@ -48,7 +48,7 @@ export class PgArchive {
   dropped = 0;
   lastError: string | null = null;
 
-  constructor(private pool: PoolLike, private now: () => Date = () => new Date(), private log: Pick<Console, 'warn'> = console) {}
+  constructor(readonly pool: PoolLike, private now: () => Date = () => new Date(), private log: Pick<Console, 'warn'> = console) {}
 
   /** Queues one write. Never throws; if Postgres is far behind the oldest-first order is kept and the newest is dropped (and counted). */
   enqueue(label: string, fn: () => Promise<unknown>): void {

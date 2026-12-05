@@ -25,6 +25,8 @@ import { areaFacts, reportFacts, buildEvidence, checkEvidence, EVIDENCE_REF } fr
 import { rangerSummary } from './ranger';
 import { assistantRoutes } from './assistant/routes';
 import type { ChatModel } from './assistant/model';
+import type { ChatHistory } from './assistant/history';
+import type { SpeechModel } from './assistant/speech';
 import { computeAccuracy, isModelAlert } from './analysis/accuracy';
 import { isFieldPhoto, MAX_PHOTO_CHARS } from './field_photo';
 import { dashboardSeries, summarizeMetrics } from './analysis/insights';
@@ -62,7 +64,7 @@ export interface AppDeps {
   hotspots?: () => Promise<HotspotFeed>;
   /** Called after a citizen report is saved (e.g. post it to the rangers' Telegram group). Must not throw. */
   /** The AI assistant's model (null/absent: the assistant reports itself unavailable). */
-  assistant?: { model: ChatModel | null };
+  assistant?: { model: ChatModel | null; history?: ChatHistory; speech?: SpeechModel | null };
   onReport?: (report: CitizenReport, photo: Buffer | null, reporterName?: string) => void;
 }
 
@@ -139,7 +141,8 @@ export function createApp(deps: AppDeps) {
   app.use(cors());
   app.use(express.json({ limit: '6mb' })); // boundary uploads can be a few MB of GeoJSON
   for (const route of deps.routes ?? []) app.use(route({ officer, now }));
-  app.use(assistantRoutes({ store: deps.store, model: deps.assistant?.model ?? null, role: (req) => roleOf(auth, req, clock()), now }));
+  app.use(assistantRoutes({ store: deps.store, model: deps.assistant?.model ?? null, role: (req) => roleOf(auth, req, clock()),
+    citizen: (req) => citizenOf(auth, req, clock()), history: deps.assistant?.history, speech: deps.assistant?.speech, now }));
 
   const upload = multer({
     storage: multer.memoryStorage(),

@@ -4,6 +4,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './backend/app';
 import { makeAssistantModel } from './backend/assistant/model';
+import { MemoryChatHistory, PgChatHistory } from './backend/assistant/history';
+import { makeSpeechModel } from './backend/assistant/speech';
 import { connectArchive, durable, syncOnStart } from './backend/db/durable_store';
 import { processMonitoringJob, runJobOnce, JOB_CLAIM_TTL_SECONDS, type MonitoringJob } from './backend/pipeline';
 import {
@@ -179,9 +181,10 @@ async function startServer() {
 
   const assistantModel = makeAssistantModel();
   console.log(assistantModel ? '[Assistant] Gemini assistant enabled' : '[Assistant] Off — set a real GEMINI_API_KEY in .env to enable the chat assistant');
+  if (assistantModel) console.log(archive ? '[Assistant] Chat history saved in Postgres' : '[Assistant] Chat history kept in memory only (set DATABASE_URL to keep it across restarts)');
   const app = createApp({
     store,
-    assistant: { model: assistantModel },
+    assistant: { model: assistantModel, speech: makeSpeechModel(), history: archive ? new PgChatHistory(archive.pool) : new MemoryChatHistory() },
     routes,
     producer,
     regionTopic: REGION_TOPIC,
