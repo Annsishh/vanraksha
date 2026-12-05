@@ -5,6 +5,7 @@ import type { LegalVerdict } from './legal/assess';
 import type { Region, RegionTile, RegionTileImages } from './regions';
 import { bboxesOverlap, type Boundary } from './legal/boundaries';
 import type { BBox } from './data_fetcher/sentinel_fetcher';
+import type { SimSessionInfo } from './sim/model';
 
 // ---------------------------------------------------------------------------
 // Storage contract. RedisWatcherState implements it for real; MemoryStore is
@@ -26,6 +27,7 @@ import type { BBox } from './data_fetcher/sentinel_fetcher';
 //   acks, escalations (hash alertId→JSON)  ranger "on my way" / unanswered-alert escalations
 //   users (hash id→JSON) + users:login (hash login→id)   citizen accounts
 //   evidence (hash ref→JSON)            fingerprints of issued PDF reports
+//   sim:session:<id>                    forest-simulator session (JSON, expires after 30 days)
 // ---------------------------------------------------------------------------
 
 export interface WatchEntry {
@@ -239,6 +241,10 @@ export interface Store {
   saveEvidence(e: EvidenceRecord): Promise<void>;
   getEvidence(ref: string): Promise<EvidenceRecord | null>;
 
+  // ── forest simulator ──
+  saveSimSession(s: SimSessionInfo): Promise<void>;
+  getSimSession(id: string): Promise<SimSessionInfo | null>;
+
   setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void>;
   getAreaHistory(aoi_id: string): Promise<AreaRecord | null>;
 
@@ -285,6 +291,8 @@ export interface Store {
 }
 
 export const HISTORY_LIMIT = 50;
+/** Simulator sessions are kept this long after their last change. */
+export const SIM_SESSION_TTL_SECONDS = 30 * 24 * 3600;
 export const ALERTS_LIMIT = 200;
 export const REPORTS_LIMIT = 500;
 
@@ -324,6 +332,7 @@ export class MemoryStore implements Store {
   escalations = new Map<string, AlertEscalation>();
   users = new Map<string, CitizenUser>();
   evidence = new Map<string, EvidenceRecord>();
+  simSessions = new Map<string, SimSessionInfo>();
   private listeners = new Set<(e: LiveEvent) => void>();
   constructor(private now: () => number = Date.now) {}
 
@@ -353,6 +362,8 @@ export class MemoryStore implements Store {
   async findUserByLogin(login: string) { return [...this.users.values()].find((u) => u.login === login) ?? null; }
   async saveEvidence(e: EvidenceRecord) { this.evidence.set(e.ref, e); }
   async getEvidence(ref: string) { return this.evidence.get(ref) ?? null; }
+  async saveSimSession(s: SimSessionInfo) { this.simSessions.set(s.id, structuredClone(s)); }
+  async getSimSession(id: string) { const s = this.simSessions.get(id); return s ? structuredClone(s) : null; }
 
   async setAreaHistory(id: string, data: AreaRecord) {
     this.areas.set(id, data);

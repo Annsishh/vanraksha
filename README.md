@@ -94,6 +94,31 @@ Plan, phases and how it was verified: [`mobile-app/IMPLEMENTATION_PLAN.md`](mobi
 | Kudremukh, Western Ghats | Inside a reserve forest and the Western Ghats World Heritage Site; no loss → low |
 | Kodagu, Western Ghats | Coffee/forest mosaic; YOLO noise shown as *unconfirmed* rather than alerted |
 
+### Forest simulator (`SIM_ENABLED=true`, labelled SIMULATION)
+
+The simulator is a 3D forest standing for one real 1.28 km tile inside a real protected area. By default that's Silent Valley, Kerala, inside the Western Ghats World Heritage Site. You cut trees, then trigger a satellite pass.
+
+- **Only the imagery is simulated.** The forest becomes synthetic Sentinel-2 bands and Sentinel-1 backscatter for every date the pipeline asks for:
+  - before the cut: the year-ago baseline, T-60, T-30 and the previous pass;
+  - after the cut: T0 and the latest pass.
+- **It goes through the same `processMonitoringJob` as a real scan.** Everything that judges the imagery is real:
+  - the spectral and radar rules (thresholds untouched);
+  - the WDPA protected-area polygons;
+  - the legal check;
+  - priority and confidence;
+  - alert evaluation and the notifier.
+- **Expected result.** Clear-felling about 1.6 ha gives:
+  - priority **critical**;
+  - legal verdict **likely illegal**;
+  - confirmation by year-over-year change plus pass-to-pass change;
+  - an alert on Telegram/SMS/voice prefixed **[SIMULATION]** in en/hi/kn.
+- **How simulated areas are kept apart:**
+  - their watches are named `SIM · …`;
+  - real rescans, escalation calls, accuracy and dashboard totals skip them;
+  - YOLO is not run on synthetic pictures.
+- **Resetting** starts a fresh session, so a repeat demo alerts again.
+- **Code:** [`backend/sim/`](backend/sim/).
+
 ---
 
 ## Architecture
@@ -173,6 +198,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `PUBLIC_URL` | "Report:" link in alerts | No link in alerts |
 | `TELEGRAM_ESCALATION_CHAT_ID` | Senior officers' group for escalations | Escalations go to the rangers' group |
 | `OFFICER_PIN`, `AUTH_SECRET` | Officer sign-in: deleting, uploading boundaries, verifying alerts | Open mode: anyone can do these (a warning is logged) |
+| `SIM_ENABLED`, `SIM_LAT`, `SIM_LNG` | Forest simulator (`/api/sim/*`, `#/sim`) and its tile | Simulator off |
 
 `/api/health` and the header of the app show which of these are active. See `.env.example` for the tuning options (`RESCAN_INTERVAL_HOURS`, `ALERT_GROWTH_PCT`, `MIN_PATCH_SQKM`, `CARBON_TC_PER_HA`, `KAFKA_TOPIC_PREFIX`).
 

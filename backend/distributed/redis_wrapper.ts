@@ -4,8 +4,9 @@ import type { Coords } from '../data_fetcher/sentinel_fetcher';
 import type { Region, RegionTile, RegionTileImages } from '../regions';
 import { bboxesOverlap, type Boundary } from '../legal/boundaries';
 import type { BBox } from '../data_fetcher/sentinel_fetcher';
+import type { SimSessionInfo } from '../sim/model';
 import {
-  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, scanEvent,
+  ALERTS_LIMIT, HISTORY_LIMIT, REPORTS_LIMIT, METRICS_LIMIT, SIM_SESSION_TTL_SECONDS, scanEvent,
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
   type LiveEvent, type ScanMetric, type Verification,
   type AlertAck, type AlertEscalation, type CitizenUser, type EvidenceRecord,
@@ -128,6 +129,16 @@ export class RedisWatcherState implements Store {
 
   async getEvidence(ref: string): Promise<EvidenceRecord | null> {
     const raw = await this.client.hget('evidence', ref);
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  // ── Forest simulator ──────────────────────────────────────────────────────
+  async saveSimSession(s: SimSessionInfo): Promise<void> {
+    await this.client.set(`sim:session:${s.id}`, JSON.stringify(s), 'EX', SIM_SESSION_TTL_SECONDS);
+  }
+
+  async getSimSession(id: string): Promise<SimSessionInfo | null> {
+    const raw = await this.client.get(`sim:session:${id}`);
     return raw ? JSON.parse(raw) : null;
   }
 

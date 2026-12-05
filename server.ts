@@ -16,6 +16,7 @@ import { getRoboflowApiKey } from './backend/ai/yolo_engine';
 import { getFireHotspots, getFirmsKey } from './backend/sources/firms';
 import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { buildScanDeps } from './backend/scan_deps';
+import { simRoutes } from './backend/sim/routes';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
 import { TelegramBot } from './backend/alerts/telegram_bot';
@@ -27,6 +28,8 @@ import { mountFieldAppStatic, mountFieldAppFallback, devAllowedHosts } from './b
 import type { AlertEvent } from './backend/store';
 
 const PORT = Number(process.env.PORT) || 3000;
+/** Forest simulator (HackBites demo): /api/sim/* and the #/sim page. Off unless SIM_ENABLED=true. */
+const SIM_ENABLED = process.env.SIM_ENABLED === 'true';
 
 async function startServer() {
   // Fail fast on a missing/placeholder key instead of failing every job later
@@ -123,8 +126,20 @@ async function startServer() {
     return hotspotCache.value;
   };
 
+  // Forest simulator: synthetic imagery, but the real context, legal check and alerting
+  const real = scan.pipelineDeps();
+  const routes = SIM_ENABLED ? [simRoutes({
+    store,
+    real: {
+      context: real.context, fetchBiomass: real.fetchBiomass, previousLoss: real.previousLoss, onProgress: real.onProgress,
+      afterScan: (record) => scan.afterScan(record, Date.now()),
+    },
+  })] : [];
+  if (SIM_ENABLED) console.log('[Sim] Forest simulator enabled — simulated alerts go to the real channels, labelled [SIMULATION]');
+
   const app = createApp({
     store,
+    routes,
     producer,
     regionTopic: REGION_TOPIC,
     eventsTopic: EVENTS_TOPIC,
@@ -153,6 +168,7 @@ async function startServer() {
         isroBhuvan: true,
         wdpa: true,
         sentinel1: true,
+        sim: SIM_ENABLED,
         firms: !!getFirmsKey(),
         ...Object.fromEntries(channels.map((c) => [c.name, c.enabled])),
       },

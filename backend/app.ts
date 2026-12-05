@@ -28,8 +28,13 @@ import type { HotspotFeed } from './sources/hotspots';
 import type { LiveEvent, ScanSummary, Verification } from './store';
 import { DEFAULT_AOI_SIZE_KM } from './data_fetcher/sentinel_fetcher';
 
+/** An optional feature's routes (e.g. the forest simulator), given the app's officer check and clock. */
+export type AppRoute = (ctx: { officer: express.RequestHandler; now: () => Date }) => express.Router;
+
 export interface AppDeps {
   store: Store;
+  /** Extra feature routers mounted next to the core API (feature flags decide what is passed). */
+  routes?: AppRoute[];
   /** Kafka producer; `topic` defaults to the monitoring-request topic. */
   producer: { send: (message: any, topic?: string) => Promise<void> };
   /** Topic for region tile jobs (fan-out). */
@@ -120,6 +125,7 @@ export function createApp(deps: AppDeps) {
   let fieldClients = 0;
   app.use(cors());
   app.use(express.json({ limit: '6mb' })); // boundary uploads can be a few MB of GeoJSON
+  for (const route of deps.routes ?? []) app.use(route({ officer, now }));
 
   const upload = multer({
     storage: multer.memoryStorage(),

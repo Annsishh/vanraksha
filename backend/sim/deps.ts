@@ -32,7 +32,7 @@ const S1_LATEST_OFFSET = 1;
 const S1_REFERENCE_OFFSETS = [13, 25];
 const S1_ORBIT = 63;
 
-export interface SimRealDeps {
+export interface SimPipelineReal {
   store: PipelineDeps['store'];
   context?: ContextSources;
   fetchBiomass?: PipelineDeps['fetchBiomass'];
@@ -49,7 +49,7 @@ export interface SimPassOptions {
   onEvents?: (events: AlertEvent[]) => void;
 }
 
-export function buildSimDeps(s: SimSessionInfo, real: SimRealDeps, opts: SimPassOptions = {}): PipelineDeps {
+export function buildSimDeps(s: SimSessionInfo, real: SimPipelineReal, opts: SimPassOptions = {}): PipelineDeps {
   const bbox = bboxAround(s.coords, TILE_KM);
   const passDay = s.clockDay;
   const cloudsOn = (day: number) => (opts.cloudy && day === passDay ? CLOUDY_FRACTION : 0);
