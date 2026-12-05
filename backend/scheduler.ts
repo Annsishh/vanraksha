@@ -35,6 +35,7 @@ export function dueForRescan(watches: WatchEntry[], now: Date, intervalHours = R
   const t = now.getTime();
   const cutoff = t - intervalHours * 3600 * 1000;
   return watches.filter((w) => {
+    if (w.simulation) return false; // simulated forest: rescanning would fetch real imagery for it
     if (w.lastStatus === 'queued' || w.lastStatus === 'processing') {
       if (!w.lastQueuedAt) return false;
       return t - Date.parse(w.lastQueuedAt) >= STALE_JOB_MINUTES * 60e3;
@@ -108,6 +109,7 @@ export async function fireSweep(deps: {
   const now = deps.now ?? new Date();
   const events: AlertEvent[] = [];
   for (const w of await deps.store.listWatches()) {
+    if (w.simulation) continue;
     try {
       const fires = await deps.getFires(w.coords);
       if (!fires.enabled) return events; // no key → nothing to sweep

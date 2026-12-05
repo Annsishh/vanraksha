@@ -73,6 +73,7 @@ export function evaluateScan(
       coords: record.coords!, name, createdAt,
       dedupKey: `${record.aoi_id}:${type}:${evidenceDate}`,
       params: { where, ...params, ...(conf ? { confidence: conf.score, confirmation: conf.confirmation } : {}) },
+      ...(record.simulation ? { simulation: true } : {}),
     });
   const trusted = trustworthyLoss(record);
 

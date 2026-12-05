@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<MyReport['status'], string> = {
 export function reportProgress(r: CitizenReport, verification: Verification | undefined, alerts: AlertEvent[], watchNames: Map<string, string>): MyReport {
   const t0 = Date.parse(r.createdAt);
   const relatedAlerts = alerts
-    .filter((a) => !a.test && distanceKm(a.coords, r.coords) <= RELATED_ALERT_KM
+    .filter((a) => !a.test && !a.simulation && distanceKm(a.coords, r.coords) <= RELATED_ALERT_KM
       && Date.parse(a.createdAt) >= t0 - 24 * 3600e3 && Date.parse(a.createdAt) <= t0 + RELATED_ALERT_DAYS * 24 * 3600e3)
     .slice(0, 5)
     .map((a) => ({ id: a.id, title: a.title, severity: a.severity, createdAt: a.createdAt, aoi_id: a.aoi_id }));

@@ -191,6 +191,10 @@ export function createApp(deps: AppDeps) {
         res.status(404).json({ error: 'Not found' });
         return;
       }
+      if (watch.simulation) {
+        res.status(409).json({ error: 'This is a simulated area — run a satellite pass in the simulator instead of a real rescan' });
+        return;
+      }
       await queue(watch);
       res.json({ status: 'queued', aoi_id: watch.aoi_id });
     } catch (err) {
@@ -267,7 +271,7 @@ export function createApp(deps: AppDeps) {
       const [watches, alerts, reports] = await Promise.all([
         deps.store.listWatches(), deps.store.listAlerts(), deps.store.listReports(),
       ]);
-      res.json(buildDashboard(watches, alerts.length, reports.length));
+      res.json(buildDashboard(watches, alerts.filter((a) => !a.simulation).length, reports.length));
     } catch (err) {
       res.status(503).json({ error: (err as Error).message });
     }
@@ -379,12 +383,13 @@ export function createApp(deps: AppDeps) {
   // ── Live numbers for the landing page ─────────────────────────────────────
   app.get('/api/stats', async (_req, res) => {
     try {
-      const [watches, alerts, metrics, verifications, reports] = await Promise.all([
+      const [allWatches, alerts, metrics, verifications, reports] = await Promise.all([
         deps.store.listWatches(), deps.store.listAlerts(), deps.store.listScanMetrics(200),
         deps.store.listVerifications(), deps.store.listReports(),
       ]);
+      const watches = allWatches.filter((w) => !w.simulation); // simulated forest isn't real monitoring
       const t = now().getTime();
-      const dash = buildDashboard(watches, alerts.length, reports.length);
+      const dash = buildDashboard(watches, alerts.filter((a) => !a.simulation).length, reports.length);
       const m = summarizeMetrics(metrics, now());
       const acc = computeAccuracy(alerts, verifications, reports);
       const ranked = [...watches].filter((w) => w.lastScanAt)
@@ -855,7 +860,9 @@ export interface DashboardSummary {
   points: { aoi_id: string; name: string; coords: Coords; priority: string; lostHa: number; state: string | null }[];
 }
 
-export function buildDashboard(watches: WatchEntry[], alertCount: number, reportCount: number): DashboardSummary {
+export function buildDashboard(allWatches: WatchEntry[], alertCount: number, reportCount: number): DashboardSummary {
+  // Simulated areas are a demo of the pipeline, not monitored forest
+  const watches = allWatches.filter((w) => !w.simulation);
   const byPriority: Record<string, number> = { critical: 0, high: 0, medium: 0, low: 0, pending: 0 };
   const byDriver: Record<string, number> = {};
   const states = new Map<string, { state: string; watched: number; atRisk: number; lostHa: number; co2Tonnes: number }>();

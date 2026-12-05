@@ -1,11 +1,12 @@
 import type { AlertEvent, CitizenReport, Verification } from '../store';
 
 /**
- * True for alerts the system raised from imagery. Test alerts and officer
- * dispatches ("field_check") are not model predictions, so they stay out of
- * precision and the alert statistics.
+ * True for alerts the system raised from real imagery. Test alerts, officer
+ * dispatches ("field_check") and forest-simulator alerts are not model
+ * predictions about real forest, so they stay out of precision and the alert
+ * statistics.
  */
-export const isModelAlert = (a: Pick<AlertEvent, 'test' | 'type'>) => !a.test && a.type !== 'field_check';
+export const isModelAlert = (a: Pick<AlertEvent, 'test' | 'type' | 'simulation'>) => !a.test && !a.simulation && a.type !== 'field_check';
 
 // ---------------------------------------------------------------------------
 // Measured accuracy from field ground truth — not a claim, a running tally.

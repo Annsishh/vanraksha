@@ -48,12 +48,16 @@ interface Strings {
   severity: Record<Priority, string>;
   priority: string;
   test: string;
+  /** Header label for forest-simulator alerts. Always contains "[SIMULATION]" so a forwarded message is unmistakable. */
+  simulation: string;
   location: string;
   report: string;
   /** Spoken parts of a voice call. */
   voice: {
     intro: string;
     testIntro: string;
+    /** Said first on a forest-simulator call. */
+    simIntro: string;
     priority: (sev: string) => string;
     location: (lat: string, lng: string) => string;
     detailsByMessage: string;
@@ -68,11 +72,13 @@ const EN: Strings = {
   severity: { critical: 'critical', high: 'high', medium: 'medium', low: 'low' },
   priority: 'Priority',
   test: 'TEST',
+  simulation: '[SIMULATION]',
   location: 'Location',
   report: 'Report',
   voice: {
     intro: 'Hello. This is an automated alert from VanRakshak forest monitoring.',
     testIntro: 'Hello. This is a test alert from VanRakshak forest monitoring. No action is needed.',
+    simIntro: 'Hello. This is a simulation from the VanRakshak forest simulator, not a real alert. No one needs to go to the forest.',
     priority: (sev) => `Priority: ${sev}.`,
     location: (lat, lng) => `Location: latitude ${lat}, longitude ${lng}.`,
     detailsByMessage: 'A map link has been sent to you by message.',
@@ -110,11 +116,13 @@ const HI: Strings = {
   severity: { critical: 'अति गंभीर', high: 'उच्च', medium: 'मध्यम', low: 'निम्न' },
   priority: 'प्राथमिकता',
   test: 'परीक्षण',
+  simulation: '[SIMULATION] अभ्यास',
   location: 'स्थान',
   report: 'रिपोर्ट',
   voice: {
     intro: 'नमस्कार। यह VanRakshak वन निगरानी की ओर से एक स्वचालित चेतावनी है।',
     testIntro: 'नमस्कार। यह VanRakshak वन निगरानी की ओर से एक परीक्षण चेतावनी है। कोई कार्रवाई आवश्यक नहीं है।',
+    simIntro: 'नमस्कार। यह VanRakshak वन सिम्युलेटर का एक अभ्यास है, असली चेतावनी नहीं। किसी को जंगल जाने की आवश्यकता नहीं है।',
     priority: (sev) => `प्राथमिकता: ${sev}।`,
     location: (lat, lng) => `स्थान: अक्षांश ${lat}, देशांतर ${lng}।`,
     detailsByMessage: 'नक्शे का लिंक आपको संदेश द्वारा भेजा गया है।',
@@ -152,11 +160,13 @@ const KN: Strings = {
   severity: { critical: 'ಅತಿ ತುರ್ತು', high: 'ಹೆಚ್ಚು', medium: 'ಮಧ್ಯಮ', low: 'ಕಡಿಮೆ' },
   priority: 'ಆದ್ಯತೆ',
   test: 'ಪರೀಕ್ಷೆ',
+  simulation: '[SIMULATION] ಅಭ್ಯಾಸ',
   location: 'ಸ್ಥಳ',
   report: 'ವರದಿ',
   voice: {
     intro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಮೇಲ್ವಿಚಾರಣೆಯಿಂದ ಬಂದ ಸ್ವಯಂಚಾಲಿತ ಎಚ್ಚರಿಕೆ.',
     testIntro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಮೇಲ್ವಿಚಾರಣೆಯಿಂದ ಬಂದ ಪರೀಕ್ಷಾ ಎಚ್ಚರಿಕೆ. ಯಾವುದೇ ಕ್ರಮದ ಅಗತ್ಯವಿಲ್ಲ.',
+    simIntro: 'ನಮಸ್ಕಾರ. ಇದು VanRakshak ಅರಣ್ಯ ಸಿಮ್ಯುಲೇಟರ್‌ನ ಅಭ್ಯಾಸ, ನಿಜವಾದ ಎಚ್ಚರಿಕೆ ಅಲ್ಲ. ಯಾರೂ ಅರಣ್ಯಕ್ಕೆ ಹೋಗುವ ಅಗತ್ಯವಿಲ್ಲ.',
     priority: (sev) => `ಆದ್ಯತೆ: ${sev}.`,
     location: (lat, lng) => `ಸ್ಥಳ: ಅಕ್ಷಾಂಶ ${lat}, ರೇಖಾಂಶ ${lng}.`,
     detailsByMessage: 'ನಕ್ಷೆಯ ಲಿಂಕ್ ಅನ್ನು ನಿಮಗೆ ಸಂದೇಶದ ಮೂಲಕ ಕಳುಹಿಸಲಾಗಿದೆ.',
@@ -230,7 +240,7 @@ export function voiceScript(e: AlertEvent, lang: Lang, opts: { detailsByMessage?
     ? template(e.params)
     : { title: e.title, body: e.message };
   const parts = [
-    e.test ? s.voice.testIntro : s.voice.intro,
+    e.test ? s.voice.testIntro : e.simulation ? s.voice.simIntro : s.voice.intro,
     s.voice.priority(s.severity[e.severity] ?? e.severity),
     spoken.title + (lang === 'hi' ? '।' : '.'),
     spoken.body,

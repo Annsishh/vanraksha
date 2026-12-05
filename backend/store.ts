@@ -55,6 +55,8 @@ export interface WatchEntry {
   lastLegal?: LegalVerdict | null;
   /** Region scan that promoted this tile, if any. */
   regionId?: string;
+  /** A forest-simulator area (synthetic imagery): never rescanned with real imagery, left out of statistics. */
+  simulation?: boolean;
 }
 
 export interface ScanSummary {
@@ -99,6 +101,8 @@ export interface AlertEvent {
   params?: AlertParams;
   /** Sample sent from the dashboard; channels label it as a test. */
   test?: boolean;
+  /** Raised by the forest simulator: labelled [SIMULATION] everywhere, never escalated or counted. */
+  simulation?: boolean;
   deliveries?: { channel: string; ok: boolean; detail?: string }[];
   /** Set on alerts an officer dispatched by hand: who sent it and the instruction for the ranger. */
   dispatch?: { by?: string; note?: string };

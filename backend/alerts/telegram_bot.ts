@@ -190,7 +190,7 @@ export class TelegramBot {
   async todayText(): Promise<string> {
     const { alerts, verifications } = await this.summary();
     const since = this.now().getTime() - 24 * 3600e3;
-    const recent = alerts.filter((a) => !a.test && Date.parse(a.createdAt) >= since);
+    const recent = alerts.filter((a) => !a.test && !a.simulation && Date.parse(a.createdAt) >= since);
     const checks = verifications.filter((v) => Date.parse(v.at) >= since);
     const lines = ['🗓 <b>Last 24 hours</b>', `Alerts: <b>${recent.length}</b> · field checks: <b>${checks.length}</b> (${checks.filter((v) => v.verdict === 'confirmed').length} confirmed)`];
     for (const a of recent.slice(0, 8)) lines.push(`${SEVERITY_ICON[a.severity] ?? '⚠️'} ${escapeHtml(a.title)} · ${istTime(a.createdAt)}`);
