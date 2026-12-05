@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Canvas, useFrame, type ThreeEvent } from '@react-three/fiber';
-import { OrbitControls, Sky } from '@react-three/drei';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { OrbitControls, PerformanceMonitor, PointerLockControls, Sky } from '@react-three/drei';
 import * as THREE from 'three';
 import { COVER, GRID, type World } from '../../backend/sim/model';
 import { HALF_M, groundPixels, hash01, heightAt, type TreeSpot } from './geometry';
 import { satelliteAt, scanLineZ } from './pass_anim';
+import { walkStep, EYE_M } from './walk';
 
 // ---------------------------------------------------------------------------
 // The 3D forest: a 1.28 km tile of gentle hills, one instanced tree per forest
@@ -216,9 +217,55 @@ function Trees({ layout, world, falling }: { layout: TreeSpot[]; world: World; f
   );
 }
 
+/**
+ * Walk mode: pointer lock + WASD at eye height, Shift to run, Esc to fly back.
+ * The orbit camera's pose is saved on entry and restored on exit.
+ */
+function WalkControls({ onExit }: { onExit?: () => void }) {
+  const camera = useThree((s) => s.camera);
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update: () => void } | null;
+  const keys = useRef({ forward: false, back: false, left: false, right: false, run: false });
+  const euler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
+
+  useEffect(() => {
+    const saved = { pos: camera.position.clone(), quat: camera.quaternion.clone(), target: controls?.target.clone() };
+    camera.position.set(0, heightAt(0, 0) + EYE_M, 60);
+    camera.rotation.set(0, 0, 0, 'YXZ');
+    const set = (e: KeyboardEvent, v: boolean) => {
+      const k = keys.current;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') k.forward = v;
+      else if (e.code === 'KeyS' || e.code === 'ArrowDown') k.back = v;
+      else if (e.code === 'KeyA' || e.code === 'ArrowLeft') k.left = v;
+      else if (e.code === 'KeyD' || e.code === 'ArrowRight') k.right = v;
+      else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') k.run = v;
+    };
+    const down = (e: KeyboardEvent) => set(e, true), up = (e: KeyboardEvent) => set(e, false);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      camera.position.copy(saved.pos);
+      camera.quaternion.copy(saved.quat);
+      if (controls && saved.target) { controls.target.copy(saved.target); controls.update(); }
+    };
+  }, []);
+
+  useFrame((_, delta) => {
+    euler.setFromQuaternion(camera.quaternion);
+    const p = walkStep({ x: camera.position.x, z: camera.position.z }, euler.y, keys.current, Math.min(delta, 0.1), keys.current.run);
+    camera.position.set(p.x, p.y, p.z);
+  });
+
+  return <PointerLockControls selector="#sim-scene" onUnlock={() => onExit?.()} />;
+}
+
 export interface ForestSceneProps {
   world: World;
   layout: TreeSpot[];
+  /** Walk among the trees (pointer lock + WASD). */
+  walk?: boolean;
+  onWalkExit?: () => void;
   /** Chainsawed trees still falling: cell → start time (performance.now()). Mutated by the page. */
   falling?: Map<number, number>;
   pointer?: GroundPointer;
@@ -227,9 +274,12 @@ export interface ForestSceneProps {
   children?: React.ReactNode;
 }
 
-export function ForestScene({ world, layout, falling, pointer, painting, children }: ForestSceneProps) {
+export function ForestScene({ world, layout, falling, pointer, painting, walk, onWalkExit, children }: ForestSceneProps) {
+  // Lower the resolution on weaker laptops so the forest stays smooth (aim: 60 fps)
+  const [dpr, setDpr] = useState(() => Math.min(1.5, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1));
   return (
-    <Canvas camera={{ position: [0, 620, 880], fov: 50, near: 2, far: 9000 }} dpr={[1, 2]} gl={{ antialias: true }}
+    <div id="sim-scene" className="absolute inset-0">
+    <Canvas camera={{ position: [0, 620, 880], fov: 50, near: 0.5, far: 9000 }} dpr={dpr} gl={{ antialias: true }}
       onCreated={({ gl, scene }) => {
         gl.toneMappingExposure = 1.2;
         // Dev builds only: lets the headless-Chrome checks inspect the scene (software WebGL renders ~2 fps)
@@ -245,8 +295,11 @@ export function ForestScene({ world, layout, falling, pointer, painting, childre
       <TileOutline />
       <Trees layout={layout} world={world} falling={falling} />
       {children}
+      <PerformanceMonitor onDecline={() => setDpr(1)} onIncline={() => setDpr(Math.min(2, window.devicePixelRatio || 1))} />
+      {walk && <WalkControls onExit={onWalkExit} />}
       <OrbitControls
         makeDefault
+        enabled={!walk}
         target={[0, 0, 0]}
         enableDamping
         maxPolarAngle={Math.PI * 0.46}
@@ -257,6 +310,7 @@ export function ForestScene({ world, layout, falling, pointer, painting, childre
           : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
       />
     </Canvas>
+    </div>
   );
 }
 

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, Flame, FlaskConical, Hand, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees, X,
+  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, Flame, FlaskConical, Footprints, Hand, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees,
+  Volume2, VolumeX, X,
 } from 'lucide-react';
 import { encodeCells, fromWireEvent, lossHa, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo, type SimTool } from '../../backend/sim/model';
 import { api, type AreaRecord, type Health } from '../lib/api';
 import { useSession } from '../lib/auth';
 import { useLiveEvent } from '../lib/live';
 import { OfficerButton } from '../components/Verify';
-import { BrushRing, ForestScene, SatellitePass, type GroundPointer } from './ForestScene';
+import { BrushRing, FALL_MS, ForestScene, SatellitePass, type GroundPointer } from './ForestScene';
+import { SimSound } from './sound';
+import { fpsFrom } from './walk';
 import { PASS_ANIM_MS, stageList, stageState } from './pass_anim';
 import { treeLayout } from './geometry';
 import { simApi, savedSessionId, saveSessionId, SimApiError } from './api';
@@ -31,6 +34,7 @@ const TOOL_ICON: Record<Tool, React.ComponentType<{ size?: number }>> = {
 // ---------------------------------------------------------------------------
 
 type LoadState = { kind: 'loading' } | { kind: 'off' } | { kind: 'signin' } | { kind: 'error'; message: string } | { kind: 'ready' };
+const MUTE_KEY = 'vanrakshak.sim.muted';
 type Delivery = { channel: string; ok: boolean; detail?: string };
 
 export default function SimPage({ navigate }: { navigate: (hash: string) => void }) {
@@ -59,6 +63,27 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const falling = useRef(new Map<number, number>()).current;
   /** Last pointer position of the stroke: fast drags are filled in along the path. */
   const lastPoint = useRef<{ x: number; z: number } | null>(null);
+  const sound = useMemo(() => new SimSound(), []);
+  const [muted, setMuted] = useState(() => { try { return localStorage.getItem(MUTE_KEY) === '1'; } catch { return false; } });
+  useEffect(() => { sound.setMuted(muted); try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch { /* storage blocked */ } }, [muted]);
+  /** Walk among the trees (pointer lock + WASD). */
+  const [walk, setWalk] = useState(false);
+  /** Frame-rate meter (key F): checks the 60 fps target on the demo laptop. */
+  const [showFps, setShowFps] = useState(false);
+  const [fps, setFps] = useState(0);
+  useEffect(() => {
+    if (!showFps) return;
+    let raf = 0, shown = performance.now();
+    const times: number[] = [];
+    const tick = (t: number) => {
+      times.push(t);
+      while (times.length && t - times[0] > 1000) times.shift();
+      if (t - shown > 500) { setFps(fpsFrom(times)); shown = t; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [showFps]);
 
   useEffect(() => { api.health().then(setHealth).catch(() => {}); }, []);
 
@@ -130,7 +155,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       for (const i of toolCells(t, saved, px, pz, radius)) {
         if (strokeRef.current.has(i)) continue;
         strokeRef.current.add(i);
-        if (t === 'chainsaw') falling.set(i, performance.now());
+        if (t === 'chainsaw') { falling.set(i, performance.now()); sound.treeFall(FALL_MS); }
       }
     }
     lastPoint.current = { x, z };
@@ -140,6 +165,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const endStroke = useCallback(async () => {
     if (!painting.current) return;
     painting.current = false;
+    // The chainsaw buzz lingers a moment after the click; machinery and fire stop with the stroke
+    if (strokeTool.current === 'chainsaw') setTimeout(() => sound.toolStop(), 500); else sound.toolStop();
     const cells = [...strokeRef.current];
     if (!cells.length || !session) return;
     setSaving((n) => n + 1);
@@ -161,6 +188,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       strokeTool.current = tool;
       strokeRef.current = new Set();
       lastPoint.current = null;
+      sound.toolStart(tool);
       addAt(p.x, p.z);
     },
     onMove: (p) => {
@@ -182,7 +210,11 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey) return;
       const t = toolForKey(e.key);
       if (t) { setTool(t); return; }
+      // (W/A/S/D and Shift are bound only to walking, so no clash here)
       if (e.key === 'p' || e.key === 'P') void runPass();
+      if (e.key === 'v' || e.key === 'V') setWalk((w) => !w);
+      if (e.key === 'm' || e.key === 'M') setMuted((m) => !m);
+      if (e.key === 'f' || e.key === 'F') setShowFps((s) => !s);
       if (e.key === '[') setRadius((r) => clampBrush(r - 5));
       if (e.key === ']') setRadius((r) => clampBrush(r + 5));
     };
@@ -194,6 +226,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const runPass = async () => {
     if (!session || passing) return;
     setPassing(true); setStage(null); setNotice(null); setResult(null);
+    setWalk(false);
+    sound.passPing();
     try {
       // With context cached a pass takes ~1 s: keep the satellite on screen for one full crossing
       const [{ summary, session: next }] = await Promise.all([
@@ -231,13 +265,19 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
             {session ? `${session.coords.lat.toFixed(3)}, ${session.coords.lng.toFixed(3)} · 1.28 km tile` : 'Simulated forest · real satellite analysis'}
           </p>
         </div>
-        <div className="ml-auto shrink-0"><OfficerButton mode={health?.auth} /></div>
+        <div className="ml-auto shrink-0 flex items-center gap-2">
+          <button className="chip" onClick={() => setMuted((m) => !m)} aria-label={muted ? 'Sound on' : 'Mute'} title={muted ? 'Sound on (M)' : 'Mute (M)'}>
+            {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}<span className="hidden sm:inline">{muted ? 'Muted' : 'Sound'}</span>
+          </button>
+          <OfficerButton mode={health?.auth} />
+        </div>
       </header>
 
       <main className="relative flex-1 min-h-0">
         {state.kind === 'ready' && world && (
-          <ForestScene world={world} layout={layout} falling={falling} pointer={pointer} painting={tool !== 'look'}>
-            {tool !== 'look' && !passing && (
+          <ForestScene world={world} layout={layout} falling={falling} pointer={walk ? undefined : pointer} painting={!walk && tool !== 'look'}
+            walk={walk} onWalkExit={() => setWalk(false)}>
+            {tool !== 'look' && !passing && !walk && (
               <BrushRing at={cursor} active={stroke.length > 0}
                 radius={tool === 'chainsaw' ? 6 : tool === 'road' ? ROAD_RADIUS_M : radius} />
             )}
@@ -277,6 +317,23 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
               </div>
             </div>
 
+            {walk && (
+              <>
+                <div className="absolute inset-0 grid place-items-center pointer-events-none">
+                  <div className="w-4 h-4 rounded-full border-2 border-white/80" />
+                </div>
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 rounded-lg bg-[#0c110d]/90 border border-white/10 px-3 py-2 text-xs text-white/80 text-center">
+                  Click the forest to look around · <b>WASD</b> to walk · <b>Shift</b> to run · <b>Esc</b> to fly back up
+                  <span className="block text-white/50">Down here one felled tree is obvious; from 786 km up it is a fraction of one 10 m pixel.</span>
+                </div>
+              </>
+            )}
+            {showFps && (
+              <div className={`absolute bottom-24 right-3 rounded-md px-2 py-1 text-xs font-mono ${fps >= 55 ? 'bg-emerald-500/20 text-emerald-200' : fps >= 30 ? 'bg-amber-500/20 text-amber-200' : 'bg-red-500/20 text-red-200'}`}>
+                {fps} fps
+              </div>
+            )}
+
             {/* Toolbar */}
             <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(760px,calc(100vw-1.5rem))] rounded-2xl bg-[#0c110d]/92 border border-white/10 p-2.5 flex flex-wrap items-center gap-2 shadow-2xl">
               {TOOLS.map((t) => {
@@ -293,6 +350,9 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
                 </label>
               )}
               <div className="ml-auto flex items-center gap-2">
+                <button onClick={() => setWalk((w) => !w)} disabled={passing} className={`btn-secondary py-2 ${walk ? 'border-amber-400/50 text-amber-100' : ''}`} title="Walk among the trees (V)">
+                  <Footprints size={15} /> {walk ? 'Fly' : 'Walk'}
+                </button>
                 <button onClick={reset} disabled={passing} className="btn-secondary py-2" title="Start over with a fresh forest"><RotateCcw size={15} /> Reset</button>
                 <button onClick={runPass} disabled={passing || saving > 0} className="btn-primary py-2 px-4 bg-amber-400 text-black hover:bg-amber-300">
                   {passing ? <Loader2 size={16} className="animate-spin" /> : <Satellite size={16} />}

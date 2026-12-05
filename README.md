@@ -132,7 +132,17 @@ The simulator is a 3D forest standing for one real 1.28 km tile inside a real pr
   | Fire | paints a burn | fire scar |
   | Road | cuts a 20 m strip | new built-up surface |
 
-  **P** runs a satellite pass; **[** and **]** change the brush size.
+  Other keys:
+
+  | Key | Does |
+  |---|---|
+  | **P** | runs a satellite pass |
+  | **[** **]** | change the brush size |
+  | **V** | walk among the trees at eye level (WASD, Shift to run, Esc to fly back) |
+  | **M** | mute or unmute |
+  | **F** | show the frame rate |
+
+  Sounds are synthesised with WebAudio, so there are no audio files and they work offline. Resolution drops by itself on a slow laptop.
 - **Resetting** starts a fresh session, so a repeat demo alerts again.
 - **Code:** [`backend/sim/`](backend/sim/).
 
