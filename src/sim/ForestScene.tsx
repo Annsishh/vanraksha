@@ -1,16 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
-import { OrbitControls, PerformanceMonitor, PointerLockControls, Sky } from '@react-three/drei';
+import { Environment, OrbitControls, PerformanceMonitor, PointerLockControls, Sky } from '@react-three/drei';
+import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import { CELLS, COVER, GRID, type Cover, type World } from '../../backend/sim/model';
-import { GROUND_RGB, HALF_M, groundPixels, hash01, heightAt, type TreeSpot } from './geometry';
+import { HALF_M, heightAt, type TreeSpot } from './geometry';
 import { satelliteAt, scanLineZ } from './pass_anim';
 import { walkStep, EYE_M } from './walk';
+import { leafTint, speciesOf, type Species } from './landscape';
+import { groundPattern, LOG_LEN, logGeometry, snagGeometry, stumpGeometry, SWAY_FROM, treeGeometry, windClock, windyMaterial } from './forest_assets';
+import { Birds, Clouds, FarForest, Mist, OuterTerrain } from './Surroundings';
 
 // ---------------------------------------------------------------------------
 // The 3D forest: a 1.28 km tile of gentle hills, one instanced tree per forest
-// cell, stumps where trees were felled. Only instances whose cell changed are
-// rewritten, so cutting stays smooth with ~16 000 trees.
+// cell (three species: round evergreens, narrow layered crowns, emergent
+// giants), stumps and logs where trees were felled, charred snags where it
+// burnt. Only instances whose cell changed are rewritten, so cutting stays
+// smooth with ~16 000 trees. Around it: hills, ridges, mist, clouds, birds.
 // ---------------------------------------------------------------------------
 
 export interface GroundPointer {
@@ -20,42 +27,47 @@ export interface GroundPointer {
   onLeave?: () => void;
 }
 
-const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 const tmp = {
   m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(),
   up: new THREE.Vector3(0, 1, 0), x: new THREE.Vector3(1, 0, 0), c: new THREE.Color(),
 };
 /** How long a chainsawed tree takes to fall (ms). */
 export const FALL_MS = 1400;
+/** Where the sun is (a mid-morning sun from the east): sky, light and shadows all agree. */
+const SUN = new THREE.Vector3(0.74, 0.46, 0.38).normalize();
 
 function placeMatrix(t: TreeSpot, scale = t.scale, tilt = 0): THREE.Matrix4 {
   tmp.q.setFromAxisAngle(tmp.up, t.rotation);
-  // Falling: tip over around the base (the geometry's origin) in the tree's own direction
+  // Falling: tip over around the base (the geometry's origin) in the tree's own direction (+z)
   if (tilt) tmp.q.multiply(tmp.q2.setFromAxisAngle(tmp.x, tilt));
   return tmp.m.compose(tmp.p.set(t.x, t.y, t.z), tmp.q, tmp.s.setScalar(scale));
 }
 
-/** Ground texture resolution: 4 px per 10 m cell, so the real Sentinel-2 picture stays sharp. */
-const GROUND_PX = GRID * 4;
+/** A felled tree's log, lying where it fell (its own +z) and following the slope. */
+function logMatrix(t: TreeSpot): THREE.Matrix4 {
+  const reach = (1.2 + LOG_LEN * 0.7) * t.scale;
+  const ex = t.x + Math.sin(t.rotation) * reach, ez = t.z + Math.cos(t.rotation) * reach;
+  const pitch = -Math.atan2(heightAt(ex, ez) - t.y, reach);
+  tmp.q.setFromAxisAngle(tmp.up, t.rotation).multiply(tmp.q2.setFromAxisAngle(tmp.x, pitch));
+  return tmp.m.compose(tmp.p.set(t.x, t.y, t.z), tmp.q, tmp.s.set(t.scale, t.scale, t.scale));
+}
 
-function Ground({ world, world0, groundUrl, pointer }: { world: World; world0?: World; groundUrl?: string; pointer?: GroundPointer }) {
-  const geometry = useMemo(() => {
-    const g = new THREE.PlaneGeometry(HALF_M * 2, HALF_M * 2, GRID, GRID);
-    g.rotateX(-Math.PI / 2); // XY plane → XZ ground; UV v = 1 is north (z = −640), like texture row 0
-    const pos = g.attributes.position;
-    for (let k = 0; k < pos.count; k++) pos.setY(k, heightAt(pos.getX(k), pos.getZ(k)));
-    g.computeVertexNormals();
-    return g;
-  }, []);
-  const { canvas, cells, texture } = useMemo(() => {
+/** Ground texture resolution: 8 px per 10 m cell. */
+const GROUND_PX = GRID * 8;
+/** Paint order of ground types (later ones cover the soft edges of earlier ones). */
+const PAINT_ORDER: Cover[] = [COVER.FOREST, COVER.GRASS, COVER.FELLED, COVER.BARE, COVER.PIT_WATER, COVER.ROAD, COVER.BURNED];
+
+function Ground({ geometry, world, world0, groundUrl, pointer }: { geometry: THREE.BufferGeometry; world: World; world0?: World; groundUrl?: string; pointer?: GroundPointer }) {
+  const { canvas, texture, fills } = useMemo(() => {
     const canvas = document.createElement('canvas');
     canvas.width = GROUND_PX; canvas.height = GROUND_PX;
-    const cells = document.createElement('canvas');
-    cells.width = GRID; cells.height = GRID;
+    const ctx = canvas.getContext('2d')!;
+    const fills = {} as Record<Cover, CanvasPattern>;
+    for (const c of PAINT_ORDER) fills[c] = ctx.createPattern(groundPattern(c), 'repeat')!;
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
-    return { canvas, cells, texture };
+    texture.anisotropy = 8;
+    return { canvas, texture, fills };
   }, []);
   // Seeded from the real tile: its true-colour Sentinel-2 picture is the ground
   const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
@@ -67,28 +79,38 @@ function Ground({ world, world0, groundUrl, pointer }: { world: World; world0?: 
   }, [groundUrl]);
   useEffect(() => {
     const ctx = canvas.getContext('2d')!;
+    const k = GROUND_PX / GRID, r = k * 0.74; // overlapping discs: clearings get soft, rounded edges, not 10 m steps
+    const paint = (want: (i: number) => boolean) => {
+      for (const cover of PAINT_ORDER) {
+        ctx.beginPath();
+        let any = false;
+        for (let i = 0; i < CELLS; i++) {
+          if (world.cover[i] !== cover || !want(i)) continue;
+          const x = ((i % GRID) + 0.5) * k, y = (Math.floor(i / GRID) + 0.5) * k;
+          ctx.moveTo(x + r, y);
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          any = true;
+        }
+        if (any) { ctx.fillStyle = fills[cover]; ctx.fill(); }
+      }
+    };
     if (photo && world0) {
       ctx.drawImage(photo, 0, 0, GROUND_PX, GROUND_PX);
-      // Only what changed since the picture is repainted (cuts, pits, burns, roads)
-      const k = GROUND_PX / GRID;
-      for (let i = 0; i < CELLS; i++) {
-        if (world.cover[i] === world0.cover[i]) continue;
-        const [r, g, b] = GROUND_RGB[world.cover[i] as Cover];
-        ctx.fillStyle = `rgb(${r},${g},${b})`;
-        ctx.fillRect((i % GRID) * k, Math.floor(i / GRID) * k, k, k);
-      }
+      paint((i) => world.cover[i] !== world0.cover[i]); // only what changed since the picture
     } else {
-      cells.getContext('2d')!.putImageData(new ImageData(groundPixels(world), GRID, GRID), 0, 0);
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(cells, 0, 0, GROUND_PX, GROUND_PX);
+      ctx.fillStyle = fills[COVER.FOREST];
+      ctx.fillRect(0, 0, GROUND_PX, GROUND_PX);
+      paint((i) => world.cover[i] !== COVER.FOREST);
     }
     texture.needsUpdate = true;
-  }, [world, world0, photo, canvas, cells, texture]);
-  useEffect(() => () => { geometry.dispose(); texture.dispose(); }, [geometry, texture]);
+  }, [world, world0, photo, canvas, texture, fills]);
+  useEffect(() => () => texture.dispose(), [texture]);
 
   return (
     <mesh
       geometry={geometry}
+      receiveShadow
+      name="ground"
       onPointerDown={pointer?.onDown && ((e) => pointer.onDown!(e.point, e))}
       onPointerMove={pointer?.onMove && ((e) => pointer.onMove!(e.point, e))}
       onPointerUp={pointer?.onUp}
@@ -99,150 +121,184 @@ function Ground({ world, world0, groundUrl, pointer }: { world: World; world0?: 
   );
 }
 
-/** Forest beyond the simulated tile, so the tile doesn't float in the void. */
-function Surroundings() {
+/** Flooded mine pits: a still, sky-reflecting surface just above the pit floor. */
+function Water({ geometry, world }: { geometry: THREE.BufferGeometry; world: World }) {
+  const hasWater = useMemo(() => world.cover.some((c) => c === COVER.PIT_WATER), [world]);
+  const { canvas, texture } = useMemo(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = GRID; canvas.height = GRID;
+    const texture = new THREE.CanvasTexture(canvas); // a mask: smooth (bilinear) edges, cut at alphaTest
+    return { canvas, texture };
+  }, []);
+  useEffect(() => {
+    if (!hasWater) return;
+    const img = new ImageData(GRID, GRID);
+    for (let i = 0; i < CELLS; i++) {
+      const v = world.cover[i] === COVER.PIT_WATER ? 255 : 0;
+      img.data[i * 4] = v; img.data[i * 4 + 1] = v; img.data[i * 4 + 2] = v; img.data[i * 4 + 3] = 255;
+    }
+    canvas.getContext('2d')!.putImageData(img, 0, 0);
+    texture.needsUpdate = true;
+  }, [world, hasWater, canvas, texture]);
+  useEffect(() => () => texture.dispose(), [texture]);
+  if (!hasWater) return null;
   return (
-    <mesh rotation-x={-Math.PI / 2} position-y={-RELIEF_FLOOR}>
-      <planeGeometry args={[9000, 9000]} />
-      <meshStandardMaterial color="#26421f" roughness={1} />
+    <mesh geometry={geometry} position-y={0.8} name="pit-water">
+      <meshStandardMaterial color="#21505c" roughness={0.05} metalness={0.25} alphaMap={texture} alphaTest={0.5} envMapIntensity={1.5} />
     </mesh>
   );
 }
-const RELIEF_FLOOR = 20;
 
-/** Thin outline of the 1.28 km tile the satellite analyses. */
+/** Thin outline of the 1.28 km tile the satellite analyses, just above the canopy. */
 function TileOutline() {
   const line = useMemo(() => {
     const pts: THREE.Vector3[] = [];
     const edge = (x0: number, z0: number, x1: number, z1: number) => {
       for (let k = 0; k <= 64; k++) {
         const x = x0 + ((x1 - x0) * k) / 64, z = z0 + ((z1 - z0) * k) / 64;
-        pts.push(new THREE.Vector3(x, heightAt(x, z) + 1.5, z));
+        pts.push(new THREE.Vector3(x, heightAt(x, z) + 24, z));
       }
     };
     edge(-HALF_M, -HALF_M, HALF_M, -HALF_M); edge(HALF_M, -HALF_M, HALF_M, HALF_M);
     edge(HALF_M, HALF_M, -HALF_M, HALF_M); edge(-HALF_M, HALF_M, -HALF_M, -HALF_M);
     const g = new THREE.BufferGeometry().setFromPoints(pts);
-    return new THREE.Line(g, new THREE.LineBasicMaterial({ color: '#f5d76e', transparent: true, opacity: 0.85 }));
+    return new THREE.Line(g, new THREE.LineBasicMaterial({ color: '#f5d76e', transparent: true, opacity: 0.8, fog: false }));
   }, []);
   return <primitive object={line} />;
 }
 
+const SPECIES_LIST: Species[] = [0, 1, 2];
+/** Tilt of a chainsawed tree `ms` into its fall: accelerates like a real fall. */
+const fallTilt = (ms: number) => { const p = Math.min(1, ms / FALL_MS); return (Math.PI / 2) * p * p; };
+
 function Trees({ layout, world, falling }: { layout: TreeSpot[]; world: World; falling?: Map<number, number> }) {
-  const trunks = useRef<THREE.InstancedMesh>(null);
-  const cones = useRef<THREE.InstancedMesh>(null);
-  const blobs = useRef<THREE.InstancedMesh>(null);
+  const meshes = useRef<(THREE.InstancedMesh | null)[]>([null, null, null]);
   const stumps = useRef<THREE.InstancedMesh>(null);
+  const logs = useRef<THREE.InstancedMesh>(null);
   const snags = useRef<THREE.InstancedMesh>(null);
   const indexOfCell = useMemo(() => new Map(layout.map((t, n) => [t.cell, n])), [layout]);
-  /** Per layout entry: index inside the cone or blob mesh. */
-  const slots = useMemo(() => {
-    let c = 0, b = 0;
-    return layout.map((t) => (t.variant === 2 ? { mesh: 'blob' as const, k: b++ } : { mesh: 'cone' as const, k: c++ }));
-  }, [layout]);
-  const counts = useMemo(() => ({
-    cone: slots.filter((s) => s.mesh === 'cone').length,
-    blob: slots.filter((s) => s.mesh === 'blob').length,
-  }), [slots]);
+  const species = useMemo(() => layout.map((t) => speciesOf(t)), [layout]);
+  const tints = useMemo(() => layout.map((t) => leafTint(t.cell)), [layout]);
+  /** Room in each species' mesh: every tree of that species. */
+  const capacity = useMemo(() => SPECIES_LIST.map((s) => species.filter((x) => x === s).length), [species]);
   const geos = useMemo(() => ({
-    trunk: new THREE.CylinderGeometry(0.45, 0.75, 9, 5).translate(0, 4.5, 0),
-    cone: new THREE.ConeGeometry(4.3, 14, 7).translate(0, 14, 0),
-    blob: new THREE.IcosahedronGeometry(5, 0).scale(1, 1.15, 1).translate(0, 12.5, 0),
-    stump: new THREE.CylinderGeometry(0.7, 0.95, 1.3, 6).translate(0, 0.65, 0),
-    snag: new THREE.CylinderGeometry(0.25, 0.55, 7, 5).translate(0, 3.5, 0),
+    trees: SPECIES_LIST.map((s) => treeGeometry(s)),
+    stump: stumpGeometry(), log: logGeometry(), snag: snagGeometry(),
   }), []);
-  useEffect(() => () => { Object.values(geos).forEach((g) => g.dispose()); }, [geos]);
-  /** What is drawn now: 1 = standing tree, 0 = gone. */
-  const shown = useRef<Uint8Array | null>(null);
+  const mats = useMemo(() => ({
+    trees: SPECIES_LIST.map((s) => windyMaterial(SWAY_FROM[s], s === 2 ? 0.02 : 0.03)),
+    wood: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }),
+  }), []);
+  useEffect(() => () => {
+    [...geos.trees, geos.stump, geos.log, geos.snag].forEach((g) => g.dispose());
+    [...mats.trees, mats.wood].forEach((m) => m.dispose());
+  }, [geos, mats]);
+  /** Where each tree is drawn now: its index in its species' mesh, or -1 when it is gone. */
+  const drawnAt = useRef<Int32Array>(new Int32Array(0));
+  const ready = () => meshes.current.every(Boolean) && stumps.current && logs.current && snags.current;
 
-  // Initial placement and colours
-  useLayoutEffect(() => {
-    if (!trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
+  /**
+   * Pack what exists into the front of each mesh and draw only that (mesh.count): standing and
+   * still-falling trees, a stump and its log per felled tree, a snag per burnt one. Cut trees cost
+   * nothing to draw, instead of being drawn invisibly (which halved the frame rate).
+   */
+  const rebuild = () => {
+    if (!ready()) return;
+    const next = [0, 0, 0];
+    let st = 0, sn = 0;
+    const drawn = new Int32Array(layout.length).fill(-1);
+    const now = performance.now();
     layout.forEach((t, n) => {
-      const crown = slots[n].mesh === 'blob' ? blobs.current! : cones.current!;
-      trunks.current!.setMatrixAt(n, placeMatrix(t));
-      crown.setMatrixAt(slots[n].k, placeMatrix(t));
-      stumps.current!.setMatrixAt(n, HIDDEN);
-      snags.current!.setMatrixAt(n, HIDDEN);
-      const h = hash01(t.cell * 7919 + 13);
-      tmp.c.setHSL(0.25 + 0.08 * h, 0.42 + 0.18 * hash01(t.cell + 101), 0.16 + 0.1 * hash01(t.cell * 31 + 7));
-      crown.setColorAt(slots[n].k, tmp.c);
+      const cover = world.cover[t.cell];
+      const start = falling?.get(t.cell);
+      if (cover === COVER.FOREST || start !== undefined) {
+        const s = species[n], k = next[s]++, mesh = meshes.current[s]!;
+        mesh.setMatrixAt(k, placeMatrix(t, t.scale, start !== undefined ? fallTilt(now - start) : 0));
+        const [r, g, b] = tints[n];
+        mesh.setColorAt(k, tmp.c.setRGB(r, g, b));
+        drawn[n] = k;
+      } else if (cover === COVER.FELLED) {
+        stumps.current!.setMatrixAt(st, placeMatrix(t, 1));
+        logs.current!.setMatrixAt(st++, logMatrix(t));
+      } else if (cover === COVER.BURNED) {
+        snags.current!.setMatrixAt(sn++, placeMatrix(t, t.scale));
+      }
     });
-    for (const m of [trunks.current, cones.current, blobs.current, stumps.current, snags.current]) {
+    SPECIES_LIST.forEach((s) => {
+      const m = meshes.current[s]!;
+      m.count = next[s];
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    }
-    shown.current = new Uint8Array(layout.length).fill(1);
-  }, [layout, slots]);
-
-  /** What a gone tree leaves behind: a stump (felled), a charred snag (burnt), or nothing (mine, road). */
-  const remains = (n: number, cover: number) => {
-    const t = layout[n];
-    stumps.current!.setMatrixAt(n, cover === COVER.FELLED ? placeMatrix(t, 1) : HIDDEN);
-    snags.current!.setMatrixAt(n, cover === COVER.BURNED ? placeMatrix(t, t.scale) : HIDDEN);
+    });
+    stumps.current!.count = st; logs.current!.count = st; snags.current!.count = sn;
+    for (const m of [stumps.current!, logs.current!, snags.current!]) m.instanceMatrix.needsUpdate = true;
+    drawnAt.current = drawn;
   };
 
-  // Cuts: only rewrite the instances whose cell changed
-  useEffect(() => {
-    if (!shown.current || !trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
-    let changed = false;
-    layout.forEach((t, n) => {
-      const standing = world.cover[t.cell] === COVER.FOREST ? 1 : 0;
-      if (standing === shown.current![n]) return;
-      shown.current![n] = standing;
-      changed = true;
-      if (!standing && falling?.has(t.cell)) return; // the fall animation hides it when it lands
-      const crown = slots[n].mesh === 'blob' ? blobs.current! : cones.current!;
-      trunks.current!.setMatrixAt(n, standing ? placeMatrix(t) : HIDDEN);
-      crown.setMatrixAt(slots[n].k, standing ? placeMatrix(t) : HIDDEN);
-      if (standing) { stumps.current!.setMatrixAt(n, HIDDEN); snags.current!.setMatrixAt(n, HIDDEN); }
-      else remains(n, world.cover[t.cell]);
-    });
-    if (changed) for (const m of [trunks.current, cones.current, blobs.current, stumps.current, snags.current]) m.instanceMatrix.needsUpdate = true;
-  }, [world, layout, slots]);
+  // Placement, and again whenever the forest changes (a few ms for ~16 000 trees)
+  useLayoutEffect(rebuild, [layout, world, species, tints]);
 
-  // Chainsaw: the tree tips over around its base, then lies as a stump
+  // Chainsaw: the tree tips over around its base, then lies as a log beside its stump
   useFrame(() => {
-    if (!falling?.size || !trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
+    if (!falling?.size || !ready()) return;
     const now = performance.now();
+    let landed = false;
+    const touched = new Set<number>();
     for (const [cell, start] of falling) {
       const n = indexOfCell.get(cell);
       if (n == null) { falling.delete(cell); continue; }
-      const t = layout[n], crown = slots[n].mesh === 'blob' ? blobs.current : cones.current;
-      const p = Math.min(1, (now - start) / FALL_MS);
-      if (p < 1) {
-        const tilt = (Math.PI / 2) * p * p; // accelerates like a real fall
-        trunks.current.setMatrixAt(n, placeMatrix(t, t.scale, tilt));
-        crown.setMatrixAt(slots[n].k, placeMatrix(t, t.scale, tilt));
-      } else {
-        trunks.current.setMatrixAt(n, HIDDEN);
-        crown.setMatrixAt(slots[n].k, HIDDEN);
-        remains(n, COVER.FELLED);
-        falling.delete(cell);
-      }
+      if (now - start >= FALL_MS) { falling.delete(cell); landed = true; continue; }
+      const k = drawnAt.current[n];
+      if (k < 0) continue;
+      meshes.current[species[n]]!.setMatrixAt(k, placeMatrix(layout[n], layout[n].scale, fallTilt(now - start)));
+      touched.add(species[n]);
     }
-    for (const m of [trunks.current, cones.current, blobs.current, stumps.current]) m.instanceMatrix.needsUpdate = true;
+    if (landed) rebuild(); // trees that hit the ground become a stump and a log
+    else touched.forEach((s) => { meshes.current[s]!.instanceMatrix.needsUpdate = true; });
   });
 
   return (
-    <group>
-      <instancedMesh ref={trunks} args={[geos.trunk, undefined, Math.max(1, layout.length)]} frustumCulled={false}>
-        <meshStandardMaterial color="#4a3423" roughness={1} />
-      </instancedMesh>
-      <instancedMesh ref={cones} args={[geos.cone, undefined, Math.max(1, counts.cone)]} frustumCulled={false}>
-        <meshStandardMaterial color="#ffffff" roughness={0.9} flatShading />
-      </instancedMesh>
-      <instancedMesh ref={blobs} args={[geos.blob, undefined, Math.max(1, counts.blob)]} frustumCulled={false}>
-        <meshStandardMaterial color="#ffffff" roughness={0.9} flatShading />
-      </instancedMesh>
-      <instancedMesh ref={stumps} args={[geos.stump, undefined, Math.max(1, layout.length)]} frustumCulled={false}>
-        <meshStandardMaterial color="#b08a5a" roughness={1} />
-      </instancedMesh>
-      <instancedMesh ref={snags} args={[geos.snag, undefined, Math.max(1, layout.length)]} frustumCulled={false}>
-        <meshStandardMaterial color="#1c1714" roughness={1} />
-      </instancedMesh>
+    <group name="trees">
+      {SPECIES_LIST.map((s) => (
+        <instancedMesh key={s} ref={(m) => { meshes.current[s] = m; }} args={[geos.trees[s], mats.trees[s], Math.max(1, capacity[s])]}
+          frustumCulled={false} castShadow receiveShadow name={`trees-${s}`} />
+      ))}
+      <instancedMesh ref={stumps} args={[geos.stump, mats.wood, Math.max(1, layout.length)]} frustumCulled={false} castShadow receiveShadow name="stumps" />
+      <instancedMesh ref={logs} args={[geos.log, mats.wood, Math.max(1, layout.length)]} frustumCulled={false} castShadow receiveShadow name="logs" />
+      <instancedMesh ref={snags} args={[geos.snag, mats.wood, Math.max(1, layout.length)]} frustumCulled={false} castShadow name="snags" />
     </group>
   );
+}
+
+/** Sun, sky light and the sky itself (which also lights the scene, so water reflects it). */
+function Atmosphere({ cloudy }: { cloudy?: boolean }) {
+  const light = useRef<THREE.DirectionalLight>(null);
+  useLayoutEffect(() => { light.current?.shadow.camera.updateProjectionMatrix(); }, []);
+  const sky = cloudy
+    ? { turbidity: 14, rayleigh: 3.2, mieCoefficient: 0.012, mieDirectionalG: 0.7 }
+    : { turbidity: 6.5, rayleigh: 1.4, mieCoefficient: 0.006, mieDirectionalG: 0.86 };
+  const haze = cloudy ? '#a3acb3' : '#c4d1d8';
+  const sun = SUN.toArray() as [number, number, number];
+  return (
+    <>
+      <color attach="background" args={[haze]} />
+      <fogExp2 attach="fog" args={[haze, cloudy ? 0.00042 : 0.0002]} />
+      <Sky distance={10000} sunPosition={sun} {...sky} />
+      <Environment key={cloudy ? 'cloudy' : 'clear'} frames={1} resolution={64} environmentIntensity={cloudy ? 0.4 : 0.45}>
+        <Sky distance={500} sunPosition={sun} {...sky} />
+      </Environment>
+      <directionalLight ref={light} castShadow position={SUN.clone().multiplyScalar(1600).toArray() as [number, number, number]}
+        intensity={cloudy ? 0.85 : 2.7} color={cloudy ? '#dde4ea' : '#ffdcb2'}
+        shadow-mapSize={[2048, 2048]} shadow-camera-left={-920} shadow-camera-right={920} shadow-camera-top={920} shadow-camera-bottom={-920}
+        shadow-camera-near={100} shadow-camera-far={3400} shadow-bias={-0.0004} shadow-normalBias={0.8} />
+      <hemisphereLight args={[cloudy ? '#c6cfd8' : '#cfe2ff', '#26351c', cloudy ? 1.1 : 0.7]} />
+    </>
+  );
+}
+
+function WindClock() {
+  useFrame((_, delta) => { windClock.value += Math.min(delta, 0.1); });
+  return null;
 }
 
 /**
@@ -303,31 +359,91 @@ export interface ForestSceneProps {
   pointer?: GroundPointer;
   /** Disable camera rotation with the left button (a painting tool is active). */
   painting?: boolean;
+  /** Monsoon pass: a low cloud deck, grey light and thicker haze. */
+  cloudy?: boolean;
   children?: React.ReactNode;
 }
 
-export function ForestScene({ world, world0, groundUrl, layout, falling, pointer, painting, walk, onWalkExit, children }: ForestSceneProps) {
-  // Lower the resolution on weaker laptops so the forest stays smooth (aim: 60 fps)
-  const [dpr, setDpr] = useState(() => Math.min(1.5, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1));
+type Quality = 'high' | 'medium' | 'low';
+/**
+ * Measured on a MacBook Air (60 Hz): multisampling cost the most (4× at 1× sharpness: 54 fps;
+ * 2× at 1.5×: 41 fps), so edges are smoothed with SMAA instead (1.3× sharpness + SMAA: 58 fps).
+ * Ambient shading and glow are cheap; "low" drops them for older laptops.
+ */
+const SHARPNESS: Record<Quality, number> = { high: 1.3, medium: 1, low: 1 };
+
+/** Ambient shading where crowns crowd together, a soft glow, a vignette and filmic colour. */
+function Effects({ quality }: { quality: Quality }) {
+  if (quality === 'low') {
+    return (
+      <EffectComposer key="low" multisampling={0} enableNormalPass={false}>
+        <Vignette offset={0.3} darkness={0.5} />
+        <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+      </EffectComposer>
+    );
+  }
+  return (
+    <EffectComposer key={quality} multisampling={0} enableNormalPass={false}>
+      <N8AO halfRes aoRadius={6} distanceFalloff={1.3} intensity={2} quality="performance" color="#0a1609" />
+      <Bloom mipmapBlur intensity={0.25} luminanceThreshold={0.86} luminanceSmoothing={0.25} />
+      <Vignette offset={0.3} darkness={0.5} />
+      <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+      <SMAA />
+    </EffectComposer>
+  );
+}
+
+export function ForestScene({ world, world0, groundUrl, layout, falling, pointer, painting, walk, onWalkExit, cloudy, children }: ForestSceneProps) {
+  // Weaker laptops step down (sharpness, then ambient shading) so the forest stays smooth (aim: 60 fps)
+  const [quality, setQuality] = useState<Quality>('high');
+  const [watching, setWatching] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setWatching(true), 3000); return () => clearTimeout(t); }, []);
+  // Dev builds only: lets a check force a quality level and time it
+  useEffect(() => {
+    if (!(import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) return;
+    const w = window as unknown as { __vrSimQuality?: (q?: Quality, hold?: boolean) => Quality };
+    w.__vrSimQuality = (q, hold) => { if (hold) setWatching(false); if (q) setQuality(q); return q ?? quality; };
+    return () => { delete w.__vrSimQuality; };
+  }, [quality]);
+  const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  const dpr = Math.min(SHARPNESS[quality], ratio);
+  const groundGeometry = useMemo(() => {
+    const g = new THREE.PlaneGeometry(HALF_M * 2, HALF_M * 2, GRID, GRID);
+    g.rotateX(-Math.PI / 2); // XY plane → XZ ground; UV v = 1 is north (z = −640), like texture row 0
+    const pos = g.attributes.position;
+    for (let k = 0; k < pos.count; k++) pos.setY(k, heightAt(pos.getX(k), pos.getZ(k)));
+    g.computeVertexNormals();
+    return g;
+  }, []);
+  useEffect(() => () => groundGeometry.dispose(), [groundGeometry]);
+
   return (
     <div id="sim-scene" className="absolute inset-0">
-    <Canvas camera={{ position: [0, 620, 880], fov: 50, near: 0.5, far: 9000 }} dpr={dpr} gl={{ antialias: true }}
-      onCreated={({ gl, scene }) => {
-        gl.toneMappingExposure = 1.2;
+    <Canvas shadows="percentage" camera={{ position: [0, 400, 1000], fov: 50, near: 1, far: 16000 }} dpr={dpr}
+      gl={{ antialias: false, powerPreference: 'high-performance', stencil: false }}
+      onCreated={({ scene }) => {
         // Dev builds only: lets the headless-Chrome checks inspect the scene (software WebGL renders ~2 fps)
         if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) (window as unknown as { __vrSimScene?: THREE.Scene }).__vrSimScene = scene;
       }}>
-      <color attach="background" args={['#a9c6dc']} />
-      <fog attach="fog" args={['#a9c6dc', 1300, 3800]} />
-      <Sky distance={4500} sunPosition={[0.6, 0.35, -0.7]} turbidity={5} rayleigh={1.1} mieCoefficient={0.004} />
-      <hemisphereLight args={['#e6f2ff', '#2a3a20', 1.0]} />
-      <directionalLight position={[700, 900, -500]} intensity={2.5} color="#fff4e0" />
-      <Surroundings />
-      <Ground world={world} world0={world0} groundUrl={groundUrl} pointer={pointer} />
+      <Atmosphere cloudy={cloudy} />
+      <WindClock />
+      <OuterTerrain />
+      <FarForest />
+      <Ground geometry={groundGeometry} world={world} world0={world0} groundUrl={groundUrl} pointer={pointer} />
+      <Water geometry={groundGeometry} world={world} />
       <TileOutline />
       <Trees layout={layout} world={world} falling={falling} />
+      <Mist cloudy={cloudy} />
+      <Clouds cloudy={cloudy} />
+      <Birds />
       {children}
-      <PerformanceMonitor onDecline={() => setDpr(1)} onIncline={() => setDpr(Math.min(2, window.devicePixelRatio || 1))} />
+      <Effects quality={quality} />
+      {/* Judged only after a warm-up (shader compiles make the first seconds slow), with limits a 60 Hz screen can reach */}
+      {watching && (
+        <PerformanceMonitor flipflops={4} bounds={(hz) => [Math.round(hz * 0.7), Math.round(hz * 0.92)]}
+          onDecline={() => setQuality((q) => (q === 'high' ? 'medium' : 'low'))}
+          onIncline={() => setQuality((q) => (q === 'low' ? 'medium' : 'high'))} />
+      )}
       {walk && <WalkControls onExit={onWalkExit} />}
       <OrbitControls
         makeDefault
@@ -336,7 +452,7 @@ export function ForestScene({ world, world0, groundUrl, layout, falling, pointer
         enableDamping
         maxPolarAngle={Math.PI * 0.46}
         minDistance={25}
-        maxDistance={2600}
+        maxDistance={3200}
         mouseButtons={painting
           ? { LEFT: undefined as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
           : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
@@ -352,7 +468,7 @@ export function BrushRing({ at, radius, active }: { at: { x: number; z: number }
   return (
     <mesh position={[at.x, heightAt(at.x, at.z) + 22, at.z]} rotation-x={-Math.PI / 2} renderOrder={10}>
       <ringGeometry args={[Math.max(1, radius - 2.5), radius, 64]} />
-      <meshBasicMaterial color={active ? '#f87171' : '#fbbf24'} transparent opacity={0.95} depthTest={false} />
+      <meshBasicMaterial color={active ? '#f87171' : '#fbbf24'} transparent opacity={0.95} depthTest={false} fog={false} toneMapped={false} />
     </mesh>
   );
 }

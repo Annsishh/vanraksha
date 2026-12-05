@@ -286,7 +286,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
         {state.kind === 'ready' && world && (
           <ForestScene world={world} world0={world0 ?? undefined} groundUrl={session?.realTile ? simApi.groundUrl(session.id) : undefined}
             layout={layout} falling={falling} pointer={walk ? undefined : pointer} painting={!walk && tool !== 'look'}
-            walk={walk} onWalkExit={() => setWalk(false)}>
+            walk={walk} onWalkExit={() => setWalk(false)} cloudy={cloudy}>
             {tool !== 'look' && !passing && !walk && (
               <BrushRing at={cursor} active={stroke.length > 0}
                 radius={tool === 'chainsaw' ? 6 : tool === 'road' ? ROAD_RADIUS_M : radius} />

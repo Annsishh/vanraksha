@@ -289,6 +289,7 @@ Open data and libraries added for HackBites (the rulebook asks us to tell the ju
 | What | Used for | Licence |
 |---|---|---|
 | [three.js](https://threejs.org), [React Three Fiber](https://github.com/pmndrs/react-three-fiber), [drei](https://github.com/pmndrs/drei) | 3D forest simulator | MIT |
+| [postprocessing](https://github.com/pmndrs/postprocessing), [@react-three/postprocessing](https://github.com/pmndrs/react-postprocessing), [N8AO](https://github.com/N8python/n8ao) | Simulator ambient occlusion, glow, SMAA, filmic tone mapping | Zlib / MIT / ISC |
 | [geoBoundaries](https://www.geoboundaries.org) IND ADM2, 2021 (source: [LGD](https://lgdirectory.gov.in) via Pathways Data) | Autopilot district outlines (`backend/data/districts/`, built by `scripts/build_districts.ts`) | ODbL 1.0 |
 | geoBoundaries IND ADM1 (source: [DataMeet](https://github.com/datameet/maps)) | Assigning districts to states | CC BY 2.5 IN |
 | [ESA WorldCover](https://esa-worldcover.org) 2021 (via Microsoft Planetary Computer) | Autopilot forest mask; cropland filter | CC BY 4.0 |
