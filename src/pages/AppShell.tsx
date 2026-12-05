@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Bell, Camera, Eye, Gavel, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
+import { ArrowLeft, Bell, Camera, Eye, FlaskConical, Gavel, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
 import { api, type AlertEvent, type Health } from '../lib/api';
 import { useScanJob } from '../lib/useScanJob';
 import { useLiveConnected, useLiveEvent } from '../lib/live';
@@ -72,8 +72,10 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
   const rescan = (aoiId: string) => { navigate('#/app/scan'); job.rescan(aoiId); };
 
   const kafkaUp = !!health?.kafka?.producer || !!health?.kafka?.scanWorker;
-  const services = health ? [health.redis, kafkaUp, ...Object.values(health.features ?? {})] : [];
-  const off = Object.entries(health?.features ?? {}).filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
+  // The simulator is a demo feature, not a service: being off is not a fault
+  const features = Object.entries(health?.features ?? {}).filter(([k]) => k !== 'sim');
+  const services = health ? [health.redis, kafkaUp, ...features.map(([, v]) => v)] : [];
+  const off = features.filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
 
   return (
     <div className="min-h-screen text-white">
@@ -100,6 +102,11 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: health.redis && kafkaUp ? '#0aac23' : '#dc3c3d' }} />
                 {services.filter(Boolean).length}/{services.length} services
               </span>
+            )}
+            {health?.features?.sim && (
+              <button className="chip border-amber-400/40 text-amber-200 hover:border-amber-300" onClick={() => navigate('#/sim')} title="3D forest simulator — cut trees, then run a satellite pass through the real pipeline">
+                <FlaskConical size={11} /> Simulator
+              </button>
             )}
             <CitizenButton onOpen={() => navigate('#/citizen')} />
             <OfficerButton mode={health?.auth} onSignedIn={() => navigate('#/app/ranger')} />

@@ -3,7 +3,7 @@ export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'rang
 
 export type CitizenView = 'reports' | 'report';
 export type Route = { page: 'landing' } | { page: 'app'; tab: Tab; aoi?: string; region?: string } | { page: 'evidence'; ref: string }
-  | { page: 'citizen'; view: CitizenView };
+  | { page: 'citizen'; view: CitizenView } | { page: 'sim' };
 
 /**
  * "#/app/dashboard" → dashboard tab; "#/app/area/<id>" → that area's latest result
@@ -16,6 +16,8 @@ export function parseRoute(hash: string): Route {
   // "#/citizen" → the citizen portal (my reports); "#/citizen/report" → file a report
   const citizen = hash.match(/^#\/citizen(?:\/([a-z]+))?\/?$/);
   if (citizen) return { page: 'citizen', view: citizen[1] === 'report' ? 'report' : 'reports' };
+  // "#/sim" → the 3D forest simulator (full screen, loaded on demand)
+  if (/^#\/sim\/?$/.test(hash)) return { page: 'sim' };
   const area = hash.match(/^#\/app\/area\/([A-Za-z0-9_-]+)/);
   if (area) return { page: 'app', tab: 'scan', aoi: area[1] };
   const region = hash.match(/^#\/app\/region\/([A-Za-z0-9_-]+)/);
