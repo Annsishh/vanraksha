@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Canvas, type ThreeEvent } from '@react-three/fiber';
+import { Canvas, useFrame, type ThreeEvent } from '@react-three/fiber';
 import { OrbitControls, Sky } from '@react-three/drei';
 import * as THREE from 'three';
 import { COVER, GRID, type World } from '../../backend/sim/model';
@@ -19,10 +19,17 @@ export interface GroundPointer {
 }
 
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
-const tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), c: new THREE.Color() };
+const tmp = {
+  m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(),
+  up: new THREE.Vector3(0, 1, 0), x: new THREE.Vector3(1, 0, 0), c: new THREE.Color(),
+};
+/** How long a chainsawed tree takes to fall (ms). */
+export const FALL_MS = 1400;
 
-function placeMatrix(t: TreeSpot, scale = t.scale): THREE.Matrix4 {
+function placeMatrix(t: TreeSpot, scale = t.scale, tilt = 0): THREE.Matrix4 {
   tmp.q.setFromAxisAngle(tmp.up, t.rotation);
+  // Falling: tip over around the base (the geometry's origin) in the tree's own direction
+  if (tilt) tmp.q.multiply(tmp.q2.setFromAxisAngle(tmp.x, tilt));
   return tmp.m.compose(tmp.p.set(t.x, t.y, t.z), tmp.q, tmp.s.setScalar(scale));
 }
 
@@ -91,11 +98,13 @@ function TileOutline() {
   return <primitive object={line} />;
 }
 
-function Trees({ layout, world }: { layout: TreeSpot[]; world: World }) {
+function Trees({ layout, world, falling }: { layout: TreeSpot[]; world: World; falling?: Map<number, number> }) {
   const trunks = useRef<THREE.InstancedMesh>(null);
   const cones = useRef<THREE.InstancedMesh>(null);
   const blobs = useRef<THREE.InstancedMesh>(null);
   const stumps = useRef<THREE.InstancedMesh>(null);
+  const snags = useRef<THREE.InstancedMesh>(null);
+  const indexOfCell = useMemo(() => new Map(layout.map((t, n) => [t.cell, n])), [layout]);
   /** Per layout entry: index inside the cone or blob mesh. */
   const slots = useMemo(() => {
     let c = 0, b = 0;
@@ -110,6 +119,7 @@ function Trees({ layout, world }: { layout: TreeSpot[]; world: World }) {
     cone: new THREE.ConeGeometry(4.3, 14, 7).translate(0, 14, 0),
     blob: new THREE.IcosahedronGeometry(5, 0).scale(1, 1.15, 1).translate(0, 12.5, 0),
     stump: new THREE.CylinderGeometry(0.7, 0.95, 1.3, 6).translate(0, 0.65, 0),
+    snag: new THREE.CylinderGeometry(0.25, 0.55, 7, 5).translate(0, 3.5, 0),
   }), []);
   useEffect(() => () => { Object.values(geos).forEach((g) => g.dispose()); }, [geos]);
   /** What is drawn now: 1 = standing tree, 0 = gone. */
@@ -117,40 +127,72 @@ function Trees({ layout, world }: { layout: TreeSpot[]; world: World }) {
 
   // Initial placement and colours
   useLayoutEffect(() => {
-    if (!trunks.current || !cones.current || !blobs.current || !stumps.current) return;
+    if (!trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
     layout.forEach((t, n) => {
       const crown = slots[n].mesh === 'blob' ? blobs.current! : cones.current!;
       trunks.current!.setMatrixAt(n, placeMatrix(t));
       crown.setMatrixAt(slots[n].k, placeMatrix(t));
       stumps.current!.setMatrixAt(n, HIDDEN);
+      snags.current!.setMatrixAt(n, HIDDEN);
       const h = hash01(t.cell * 7919 + 13);
       tmp.c.setHSL(0.25 + 0.08 * h, 0.42 + 0.18 * hash01(t.cell + 101), 0.16 + 0.1 * hash01(t.cell * 31 + 7));
       crown.setColorAt(slots[n].k, tmp.c);
     });
-    for (const m of [trunks.current, cones.current, blobs.current, stumps.current]) {
+    for (const m of [trunks.current, cones.current, blobs.current, stumps.current, snags.current]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
     shown.current = new Uint8Array(layout.length).fill(1);
   }, [layout, slots]);
 
+  /** What a gone tree leaves behind: a stump (felled), a charred snag (burnt), or nothing (mine, road). */
+  const remains = (n: number, cover: number) => {
+    const t = layout[n];
+    stumps.current!.setMatrixAt(n, cover === COVER.FELLED ? placeMatrix(t, 1) : HIDDEN);
+    snags.current!.setMatrixAt(n, cover === COVER.BURNED ? placeMatrix(t, t.scale) : HIDDEN);
+  };
+
   // Cuts: only rewrite the instances whose cell changed
   useEffect(() => {
-    if (!shown.current || !trunks.current || !cones.current || !blobs.current || !stumps.current) return;
+    if (!shown.current || !trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
     let changed = false;
     layout.forEach((t, n) => {
       const standing = world.cover[t.cell] === COVER.FOREST ? 1 : 0;
       if (standing === shown.current![n]) return;
       shown.current![n] = standing;
       changed = true;
+      if (!standing && falling?.has(t.cell)) return; // the fall animation hides it when it lands
       const crown = slots[n].mesh === 'blob' ? blobs.current! : cones.current!;
       trunks.current!.setMatrixAt(n, standing ? placeMatrix(t) : HIDDEN);
       crown.setMatrixAt(slots[n].k, standing ? placeMatrix(t) : HIDDEN);
-      // Felled trees leave a stump; fire, mining and roads leave nothing
-      stumps.current!.setMatrixAt(n, !standing && world.cover[t.cell] === COVER.FELLED ? placeMatrix(t, 1) : HIDDEN);
+      if (standing) { stumps.current!.setMatrixAt(n, HIDDEN); snags.current!.setMatrixAt(n, HIDDEN); }
+      else remains(n, world.cover[t.cell]);
     });
-    if (changed) for (const m of [trunks.current, cones.current, blobs.current, stumps.current]) m.instanceMatrix.needsUpdate = true;
+    if (changed) for (const m of [trunks.current, cones.current, blobs.current, stumps.current, snags.current]) m.instanceMatrix.needsUpdate = true;
   }, [world, layout, slots]);
+
+  // Chainsaw: the tree tips over around its base, then lies as a stump
+  useFrame(() => {
+    if (!falling?.size || !trunks.current || !cones.current || !blobs.current || !stumps.current || !snags.current) return;
+    const now = performance.now();
+    for (const [cell, start] of falling) {
+      const n = indexOfCell.get(cell);
+      if (n == null) { falling.delete(cell); continue; }
+      const t = layout[n], crown = slots[n].mesh === 'blob' ? blobs.current : cones.current;
+      const p = Math.min(1, (now - start) / FALL_MS);
+      if (p < 1) {
+        const tilt = (Math.PI / 2) * p * p; // accelerates like a real fall
+        trunks.current.setMatrixAt(n, placeMatrix(t, t.scale, tilt));
+        crown.setMatrixAt(slots[n].k, placeMatrix(t, t.scale, tilt));
+      } else {
+        trunks.current.setMatrixAt(n, HIDDEN);
+        crown.setMatrixAt(slots[n].k, HIDDEN);
+        remains(n, COVER.FELLED);
+        falling.delete(cell);
+      }
+    }
+    for (const m of [trunks.current, cones.current, blobs.current, stumps.current]) m.instanceMatrix.needsUpdate = true;
+  });
 
   return (
     <group>
@@ -166,6 +208,9 @@ function Trees({ layout, world }: { layout: TreeSpot[]; world: World }) {
       <instancedMesh ref={stumps} args={[geos.stump, undefined, Math.max(1, layout.length)]} frustumCulled={false}>
         <meshStandardMaterial color="#b08a5a" roughness={1} />
       </instancedMesh>
+      <instancedMesh ref={snags} args={[geos.snag, undefined, Math.max(1, layout.length)]} frustumCulled={false}>
+        <meshStandardMaterial color="#1c1714" roughness={1} />
+      </instancedMesh>
     </group>
   );
 }
@@ -173,13 +218,15 @@ function Trees({ layout, world }: { layout: TreeSpot[]; world: World }) {
 export interface ForestSceneProps {
   world: World;
   layout: TreeSpot[];
+  /** Chainsawed trees still falling: cell → start time (performance.now()). Mutated by the page. */
+  falling?: Map<number, number>;
   pointer?: GroundPointer;
   /** Disable camera rotation with the left button (a painting tool is active). */
   painting?: boolean;
   children?: React.ReactNode;
 }
 
-export function ForestScene({ world, layout, pointer, painting, children }: ForestSceneProps) {
+export function ForestScene({ world, layout, falling, pointer, painting, children }: ForestSceneProps) {
   return (
     <Canvas camera={{ position: [0, 620, 880], fov: 50, near: 2, far: 9000 }} dpr={[1, 2]} gl={{ antialias: true }}
       onCreated={({ gl }) => { gl.toneMappingExposure = 1.2; }}>
@@ -191,7 +238,7 @@ export function ForestScene({ world, layout, pointer, painting, children }: Fore
       <Surroundings />
       <Ground world={world} pointer={pointer} />
       <TileOutline />
-      <Trees layout={layout} world={world} />
+      <Trees layout={layout} world={world} falling={falling} />
       {children}
       <OrbitControls
         makeDefault

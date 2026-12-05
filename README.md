@@ -121,6 +121,18 @@ The simulator is a 3D forest standing for one real 1.28 km tile inside a real pr
   - their watches are named `SIM · …`;
   - real rescans, escalation calls, accuracy and dashboard totals skip them;
   - YOLO is not run on synthetic pictures.
+- **Tools** (keys 1–6):
+
+  | Tool | What it does | What the pipeline reports |
+  |---|---|---|
+  | Look | turns and zooms the view | — |
+  | Chainsaw | fells one tree, which falls and leaves a stump | below the 10 m detection limit (no alert) |
+  | Clear-fell | brush 20–80 m | logging |
+  | Mining | paints an open-cast pit | excavation; after ~15 days the pit floods and reads as new water |
+  | Fire | paints a burn | fire scar |
+  | Road | cuts a 20 m strip | new built-up surface |
+
+  **P** runs a satellite pass; **[** and **]** change the brush size.
 - **Resetting** starts a fresh session, so a repeat demo alerts again.
 - **Code:** [`backend/sim/`](backend/sim/).
 

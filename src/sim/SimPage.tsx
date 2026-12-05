@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, FlaskConical, Hand, Loader2, RotateCcw, Satellite, ShieldAlert, TreePine, X,
+  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, Flame, FlaskConical, Hand, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees, X,
 } from 'lucide-react';
-import { encodeCells, fromWireEvent, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo } from '../../backend/sim/model';
+import { encodeCells, fromWireEvent, lossHa, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo, type SimTool } from '../../backend/sim/model';
 import { api, type Health } from '../lib/api';
 import { useSession } from '../lib/auth';
 import { useLiveEvent } from '../lib/live';
@@ -10,7 +10,14 @@ import { OfficerButton } from '../components/Verify';
 import { BrushRing, ForestScene, type GroundPointer } from './ForestScene';
 import { treeLayout } from './geometry';
 import { simApi, savedSessionId, saveSessionId, SimApiError } from './api';
-import { BRUSH_MAX_M, BRUSH_MIN_M, PRIORITY_STYLE, clampBrush, cutStats, deliveryText, strokeCells, withLocalCut } from './tools';
+import {
+  BRUSH_MAX_M, BRUSH_MIN_M, BRUSH_TOOLS, PRIORITY_STYLE, ROAD_RADIUS_M, TOOLS, TOOL_INFO,
+  clampBrush, cutStats, deliveryText, toolCells, toolForKey, withLocalTool, type Tool,
+} from './tools';
+
+const TOOL_ICON: Record<Tool, React.ComponentType<{ size?: number }>> = {
+  look: Hand, chainsaw: Axe, clearfell: Trees, mining: Pickaxe, fire: Flame, road: Route,
+};
 
 // ---------------------------------------------------------------------------
 // #/sim — the 3D forest simulator. Clearly labelled SIMULATION: the forest is
@@ -23,7 +30,6 @@ import { BRUSH_MAX_M, BRUSH_MIN_M, PRIORITY_STYLE, clampBrush, cutStats, deliver
 // ---------------------------------------------------------------------------
 
 type LoadState = { kind: 'loading' } | { kind: 'off' } | { kind: 'signin' } | { kind: 'error'; message: string } | { kind: 'ready' };
-type Tool = 'look' | 'clearfell';
 type Delivery = { channel: string; ok: boolean; detail?: string };
 
 export default function SimPage({ navigate }: { navigate: (hash: string) => void }) {
@@ -44,6 +50,12 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const officer = useSession();
   const painting = useRef(false);
   const strokeRef = useRef<Set<number>>(new Set());
+  /** The tool of the stroke being painted (fixed for the whole drag). */
+  const strokeTool = useRef<SimTool>('clearfell');
+  /** Chainsawed trees still falling (cell → start), animated by the scene. */
+  const falling = useRef(new Map<number, number>()).current;
+  /** Last pointer position of the stroke: fast drags are filled in along the path. */
+  const lastPoint = useRef<{ x: number; z: number } | null>(null);
 
   useEffect(() => { api.health().then(setHealth).catch(() => {}); }, []);
 
@@ -81,7 +93,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     () => (session && world0 ? worldAt(world0, session.events.map(fromWireEvent), session.clockDay + 1) : null),
     [session, world0],
   );
-  const world = useMemo(() => (saved ? withLocalCut(saved, stroke) : null), [saved, stroke]);
+  const world = useMemo(() => (saved ? withLocalTool(saved, strokeTool.current, stroke) : null), [saved, stroke]);
+  const byType = world0 && world ? lossHa(world0, world).byType : null;
   const lastPass = session?.passes[session.passes.length - 1];
   const stats = world0 && world ? cutStats(world0, world, lastPass) : null;
   const strictPa = session?.protectedAreas.find((p) => p.strict);
@@ -104,7 +117,20 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const addAt = useCallback((x: number, z: number) => {
     if (!saved) return;
     const before = strokeRef.current.size;
-    for (const i of strokeCells(saved, x, z, radius)) strokeRef.current.add(i);
+    const t = strokeTool.current;
+    // Pointer events arrive every few tens of metres on a fast drag: paint every few metres along the path
+    // so a road is one continuous strip, not a dotted line (the chainsaw takes one tree per click)
+    const from = t === 'chainsaw' ? null : lastPoint.current;
+    const steps = from ? Math.max(1, Math.ceil(Math.hypot(x - from.x, z - from.z) / 4)) : 1;
+    for (let k = 1; k <= steps; k++) {
+      const px = from ? from.x + ((x - from.x) * k) / steps : x, pz = from ? from.z + ((z - from.z) * k) / steps : z;
+      for (const i of toolCells(t, saved, px, pz, radius)) {
+        if (strokeRef.current.has(i)) continue;
+        strokeRef.current.add(i);
+        if (t === 'chainsaw') falling.set(i, performance.now());
+      }
+    }
+    lastPoint.current = { x, z };
     if (strokeRef.current.size !== before) setStroke([...strokeRef.current]);
   }, [saved, radius]);
 
@@ -115,7 +141,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     if (!cells.length || !session) return;
     setSaving((n) => n + 1);
     try {
-      const { session: next } = await simApi.cut(session.id, 'clearfell', encodeCells(cells));
+      const { session: next } = await simApi.cut(session.id, strokeTool.current, encodeCells(cells));
       setSession(next);
     } catch (e) { fail(e); } finally {
       strokeRef.current = new Set();
@@ -129,7 +155,9 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
       if (tool === 'look' || e.button !== 0 || passing) return;
       e.stopPropagation();
       painting.current = true;
+      strokeTool.current = tool;
       strokeRef.current = new Set();
+      lastPoint.current = null;
       addAt(p.x, p.z);
     },
     onMove: (p) => {
@@ -144,6 +172,20 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     window.addEventListener('pointerup', up);
     return () => window.removeEventListener('pointerup', up);
   }, [endStroke]);
+
+  // Hotkeys: 1–6 tools, P satellite pass, [ ] brush size
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey) return;
+      const t = toolForKey(e.key);
+      if (t) { setTool(t); return; }
+      if (e.key === 'p' || e.key === 'P') void runPass();
+      if (e.key === '[') setRadius((r) => clampBrush(r - 5));
+      if (e.key === ']') setRadius((r) => clampBrush(r + 5));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   // ── satellite pass ───────────────────────────────────────────────────────
   const runPass = async () => {
@@ -186,8 +228,11 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
 
       <main className="relative flex-1 min-h-0">
         {state.kind === 'ready' && world && (
-          <ForestScene world={world} layout={layout} pointer={pointer} painting={tool !== 'look'}>
-            {tool !== 'look' && <BrushRing at={cursor} radius={radius} active={stroke.length > 0} />}
+          <ForestScene world={world} layout={layout} falling={falling} pointer={pointer} painting={tool !== 'look'}>
+            {tool !== 'look' && (
+              <BrushRing at={cursor} active={stroke.length > 0}
+                radius={tool === 'chainsaw' ? 6 : tool === 'road' ? ROAD_RADIUS_M : radius} />
+            )}
           </ForestScene>
         )}
 
@@ -204,6 +249,17 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
                 {stats.sinceLastPassHa > 0.004 ? <><b className="text-amber-200">{stats.sinceLastPassHa.toFixed(2)} ha</b> since the last satellite pass</> : 'Nothing new since the last satellite pass'}
                 {saving > 0 && ' · saving…'}
               </p>
+              {byType && stats.totalHa > 0 && (
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {([['felled', 'felled', '#b08a5a'], ['bare', 'mine pit', '#e76624'], ['water', 'flooded pit', '#338ced'], ['burned', 'burnt', '#e24d8b'], ['road', 'road', '#9887ef']] as const)
+                    .filter(([k]) => byType[k] > 0.004)
+                    .map(([k, label, color]) => (
+                      <span key={k} className="rounded-md border border-white/10 px-1.5 py-0.5 flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-sm" style={{ background: color }} />{byType[k].toFixed(2)} ha {label}
+                      </span>
+                    ))}
+                </div>
+              )}
               <div className={`rounded-lg px-2.5 py-2 text-xs flex gap-2 ${strictPa ? 'bg-red-500/10 border border-red-400/30 text-red-100' : 'bg-white/5 border border-white/10 text-white/65'}`}>
                 <ShieldAlert size={14} className="shrink-0 mt-0.5" />
                 {strictPa
@@ -214,9 +270,12 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
 
             {/* Toolbar */}
             <div className="absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(760px,calc(100vw-1.5rem))] rounded-2xl bg-[#0c110d]/92 border border-white/10 p-2.5 flex flex-wrap items-center gap-2 shadow-2xl">
-              <ToolButton active={tool === 'look'} onClick={() => setTool('look')} icon={<Hand size={16} />} label="Look" hint="Drag to turn the view" />
-              <ToolButton active={tool === 'clearfell'} onClick={() => setTool('clearfell')} icon={<Axe size={16} />} label="Clear-fell" hint="Drag over the forest; right-drag turns the view" />
-              {tool === 'clearfell' && (
+              {TOOLS.map((t) => {
+                const Icon = TOOL_ICON[t];
+                return <ToolButton key={t} active={tool === t} onClick={() => setTool(t)} icon={<Icon size={16} />} label={TOOL_INFO[t].label}
+                  hint={`${TOOL_INFO[t].hint}${t === 'look' ? '' : '; right-drag turns the view'} (key ${TOOL_INFO[t].key})`} />;
+              })}
+              {BRUSH_TOOLS.includes(tool as SimTool) && (
                 <label className="flex items-center gap-2 text-xs text-white/70 px-2">
                   Brush
                   <input type="range" min={BRUSH_MIN_M} max={BRUSH_MAX_M} step={5} value={radius}
