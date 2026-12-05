@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { canonicalJson } from './canonical';
 import type { AreaRecord } from './pipeline';
 import type { CitizenReport, EvidenceRecord } from './store';
 
@@ -15,14 +16,8 @@ import type { CitizenReport, EvidenceRecord } from './store';
 
 export const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
-/** JSON with sorted keys, so the same facts always hash the same. */
-export function canonicalJson(v: unknown): string {
-  if (v === undefined) return 'null';
-  if (v === null || typeof v !== 'object') return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
-}
+/** JSON with sorted keys — lives in canonical.ts, shared with the phone app's transfer packets. */
+export { canonicalJson };
 
 const imgHash = (b64: string | null | undefined) => (b64 ? sha256(b64) : null);
 const round = (v: number | null | undefined, d = 4) => (v == null ? null : Math.round(v * 10 ** d) / 10 ** d);
