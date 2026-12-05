@@ -28,6 +28,7 @@ import type { SimSessionInfo } from './sim/model';
 //   users (hash id→JSON) + users:login (hash login→id)   citizen accounts
 //   evidence (hash ref→JSON)            fingerprints of issued PDF reports
 //   sim:session:<id>                    forest-simulator session (JSON, expires after 30 days)
+//   sim:ground:<id>                     real Sentinel-2 picture the session's forest was seeded from (JPEG base64)
 // ---------------------------------------------------------------------------
 
 export interface WatchEntry {
@@ -249,6 +250,9 @@ export interface Store {
   // ── forest simulator ──
   saveSimSession(s: SimSessionInfo): Promise<void>;
   getSimSession(id: string): Promise<SimSessionInfo | null>;
+  /** The real true-colour picture of a seeded session (kept out of the session JSON, ~50 KB). */
+  saveSimGround(id: string, jpegBase64: string): Promise<void>;
+  getSimGround(id: string): Promise<string | null>;
 
   setAreaHistory(aoi_id: string, data: AreaRecord): Promise<void>;
   getAreaHistory(aoi_id: string): Promise<AreaRecord | null>;
@@ -341,6 +345,7 @@ export class MemoryStore implements Store {
   users = new Map<string, CitizenUser>();
   evidence = new Map<string, EvidenceRecord>();
   simSessions = new Map<string, SimSessionInfo>();
+  simGround = new Map<string, string>();
   private listeners = new Set<(e: LiveEvent) => void>();
   constructor(private now: () => number = Date.now) {}
 
@@ -372,6 +377,8 @@ export class MemoryStore implements Store {
   async getEvidence(ref: string) { return this.evidence.get(ref) ?? null; }
   async saveSimSession(s: SimSessionInfo) { this.simSessions.set(s.id, structuredClone(s)); }
   async getSimSession(id: string) { const s = this.simSessions.get(id); return s ? structuredClone(s) : null; }
+  async saveSimGround(id: string, jpg: string) { this.simGround.set(id, jpg); }
+  async getSimGround(id: string) { return this.simGround.get(id) ?? null; }
 
   async setAreaHistory(id: string, data: AreaRecord) {
     this.areas.set(id, data);

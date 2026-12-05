@@ -1,5 +1,5 @@
 import {
-  PASS_DAYS, fromWireEvent, makeWorld0, simDate, toWireEvent, worldAt, decodeCells,
+  PASS_DAYS, fromWireEvent, simDate, toWireEvent, worldAt, decodeCells, world0Of,
   type SimEvent, type SimProtectedArea, type SimSessionInfo, type SimTool, type World,
 } from './model';
 import type { Coords } from '../data_fetcher/sentinel_fetcher';
@@ -50,7 +50,7 @@ export function createSession(opts: {
   };
 }
 
-export const sessionWorld0 = (s: Pick<SimSessionInfo, 'seed'>): World => makeWorld0(s.seed);
+export const sessionWorld0 = (s: Pick<SimSessionInfo, 'seed' | 'forestMask'>): World => world0Of(s);
 export const sessionEvents = (s: Pick<SimSessionInfo, 'events'>): SimEvent[] => s.events.map(fromWireEvent);
 export const worldOnDay = (s: SimSessionInfo, day: number): World => worldAt(sessionWorld0(s), sessionEvents(s), day);
 

@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { OrbitControls, PerformanceMonitor, PointerLockControls, Sky } from '@react-three/drei';
 import * as THREE from 'three';
-import { COVER, GRID, type World } from '../../backend/sim/model';
-import { HALF_M, groundPixels, hash01, heightAt, type TreeSpot } from './geometry';
+import { CELLS, COVER, GRID, type Cover, type World } from '../../backend/sim/model';
+import { GROUND_RGB, HALF_M, groundPixels, hash01, heightAt, type TreeSpot } from './geometry';
 import { satelliteAt, scanLineZ } from './pass_anim';
 import { walkStep, EYE_M } from './walk';
 
@@ -35,7 +35,10 @@ function placeMatrix(t: TreeSpot, scale = t.scale, tilt = 0): THREE.Matrix4 {
   return tmp.m.compose(tmp.p.set(t.x, t.y, t.z), tmp.q, tmp.s.setScalar(scale));
 }
 
-function Ground({ world, pointer }: { world: World; pointer?: GroundPointer }) {
+/** Ground texture resolution: 4 px per 10 m cell, so the real Sentinel-2 picture stays sharp. */
+const GROUND_PX = GRID * 4;
+
+function Ground({ world, world0, groundUrl, pointer }: { world: World; world0?: World; groundUrl?: string; pointer?: GroundPointer }) {
   const geometry = useMemo(() => {
     const g = new THREE.PlaneGeometry(HALF_M * 2, HALF_M * 2, GRID, GRID);
     g.rotateX(-Math.PI / 2); // XY plane → XZ ground; UV v = 1 is north (z = −640), like texture row 0
@@ -44,18 +47,43 @@ function Ground({ world, pointer }: { world: World; pointer?: GroundPointer }) {
     g.computeVertexNormals();
     return g;
   }, []);
-  const { canvas, texture } = useMemo(() => {
+  const { canvas, cells, texture } = useMemo(() => {
     const canvas = document.createElement('canvas');
-    canvas.width = GRID; canvas.height = GRID;
+    canvas.width = GROUND_PX; canvas.height = GROUND_PX;
+    const cells = document.createElement('canvas');
+    cells.width = GRID; cells.height = GRID;
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = 4;
-    return { canvas, texture };
+    return { canvas, cells, texture };
   }, []);
+  // Seeded from the real tile: its true-colour Sentinel-2 picture is the ground
+  const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
-    canvas.getContext('2d')!.putImageData(new ImageData(groundPixels(world), GRID, GRID), 0, 0);
+    if (!groundUrl) { setPhoto(null); return; }
+    const img = new Image();
+    img.onload = () => setPhoto(img);
+    img.src = groundUrl;
+  }, [groundUrl]);
+  useEffect(() => {
+    const ctx = canvas.getContext('2d')!;
+    if (photo && world0) {
+      ctx.drawImage(photo, 0, 0, GROUND_PX, GROUND_PX);
+      // Only what changed since the picture is repainted (cuts, pits, burns, roads)
+      const k = GROUND_PX / GRID;
+      for (let i = 0; i < CELLS; i++) {
+        if (world.cover[i] === world0.cover[i]) continue;
+        const [r, g, b] = GROUND_RGB[world.cover[i] as Cover];
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect((i % GRID) * k, Math.floor(i / GRID) * k, k, k);
+      }
+    } else {
+      cells.getContext('2d')!.putImageData(new ImageData(groundPixels(world), GRID, GRID), 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(cells, 0, 0, GROUND_PX, GROUND_PX);
+    }
     texture.needsUpdate = true;
-  }, [world, canvas, texture]);
+  }, [world, world0, photo, canvas, cells, texture]);
   useEffect(() => () => { geometry.dispose(); texture.dispose(); }, [geometry, texture]);
 
   return (
@@ -262,6 +290,10 @@ function WalkControls({ onExit }: { onExit?: () => void }) {
 
 export interface ForestSceneProps {
   world: World;
+  /** The starting forest (to repaint only what changed over the real ground picture). */
+  world0?: World;
+  /** Real Sentinel-2 picture to use as the ground, when the forest was seeded from the real tile. */
+  groundUrl?: string;
   layout: TreeSpot[];
   /** Walk among the trees (pointer lock + WASD). */
   walk?: boolean;
@@ -274,7 +306,7 @@ export interface ForestSceneProps {
   children?: React.ReactNode;
 }
 
-export function ForestScene({ world, layout, falling, pointer, painting, walk, onWalkExit, children }: ForestSceneProps) {
+export function ForestScene({ world, world0, groundUrl, layout, falling, pointer, painting, walk, onWalkExit, children }: ForestSceneProps) {
   // Lower the resolution on weaker laptops so the forest stays smooth (aim: 60 fps)
   const [dpr, setDpr] = useState(() => Math.min(1.5, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1));
   return (
@@ -291,7 +323,7 @@ export function ForestScene({ world, layout, falling, pointer, painting, walk, o
       <hemisphereLight args={['#e6f2ff', '#2a3a20', 1.0]} />
       <directionalLight position={[700, 900, -500]} intensity={2.5} color="#fff4e0" />
       <Surroundings />
-      <Ground world={world} pointer={pointer} />
+      <Ground world={world} world0={world0} groundUrl={groundUrl} pointer={pointer} />
       <TileOutline />
       <Trees layout={layout} world={world} falling={falling} />
       {children}

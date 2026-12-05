@@ -79,3 +79,13 @@ export const PRIORITY_STYLE: Record<string, { label: string; color: string }> = 
   medium: { label: 'MEDIUM', color: '#fbb315' },
   low: { label: 'LOW', color: '#0aac23' },
 };
+
+/**
+ * Something was cut but nothing was raised: the cuts were too small or too
+ * scattered for 10 m pixels (single trees under a closed canopy are the
+ * hardest case for any satellite — see the README's honest limits).
+ */
+export function belowDetection(r: Pick<SimPassSummary, 'canopyLostHa' | 'lostHa' | 'alerts'> & Partial<Pick<SimPassSummary, 'cloudy'>>): boolean {
+  // A big cut nobody saw is not the detection limit — on a cloudy pass it is the clouds
+  return !r.cloudy && r.canopyLostHa >= 0.01 && r.canopyLostHa < 1 && r.alerts.length === 0 && r.lostHa < 0.3;
+}

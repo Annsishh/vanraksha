@@ -43,7 +43,7 @@ export interface SimPipelineReal {
 }
 
 export interface SimPassOptions {
-  /** Monsoon pass: the newest optical image is mostly cloud; radar still sees the ground. */
+  /** Monsoon pass: no clear optical image (newest pass cloudy, no clear pair); radar still sees the ground. */
   cloudy?: boolean;
   /** Receives the alert events raised by this pass. */
   onEvents?: (events: AlertEvent[]) => void;
@@ -98,10 +98,10 @@ export function buildSimDeps(s: SimSessionInfo, real: SimPipelineReal, opts: Sim
     // YOLO is never run on synthetic pictures — the spectral and radar rules judge them
     detect: async () => [],
     fetchBands: async (sceneId) => bands(parseSceneDay(s, sceneId)),
-    fetchRecentPair: async (): Promise<RecentPair> => {
-      // Like the real fetcher: the two newest CLEAR passes (a cloudy pass is skipped)
-      const latest = opts.cloudy ? passDay - PASS_DAYS : passDay;
-      return { latest: window('LATEST', latest, PASS_DAYS), previous: window('PREVIOUS', latest - PASS_DAYS, PASS_DAYS), gapDays: PASS_DAYS };
+    fetchRecentPair: async (): Promise<RecentPair | null> => {
+      // Monsoon: weeks of cloud, so (like the real fetcher) no two clear passes to compare
+      if (opts.cloudy) return null;
+      return { latest: window('LATEST', passDay, PASS_DAYS), previous: window('PREVIOUS', passDay - PASS_DAYS, PASS_DAYS), gapDays: PASS_DAYS };
     },
     fetchRadar: async (): Promise<RadarStack> => ({
       latest: s1(passDay - S1_LATEST_OFFSET),

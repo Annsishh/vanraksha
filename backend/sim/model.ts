@@ -93,13 +93,21 @@ export function valueNoise(seed: string | number, lattice: number): Float32Array
   return out;
 }
 
-/** The starting forest: dense canopy with natural variation and a few grassy glades. */
-export function makeWorld0(seed: string): World {
+/**
+ * The starting forest: dense canopy with natural variation. Without a mask it
+ * gets a few grassy glades; with `forestMask` (1 = forest, from the real tile's
+ * Sentinel-2 NDVI) the real forest edges, rivers and clearings are used instead.
+ */
+export function makeWorld0(seed: string, forestMask?: Uint8Array): World {
   const cover = new Uint8Array(CELLS).fill(COVER.FOREST);
   const canopy = new Uint8Array(CELLS);
   const changedDay = new Int16Array(CELLS).fill(-1);
   const coarse = valueNoise(`${seed}:canopy1`, 6), fine = valueNoise(`${seed}:canopy2`, 20);
   for (let i = 0; i < CELLS; i++) canopy[i] = Math.round(170 + 85 * (0.65 * coarse[i] + 0.35 * fine[i]));
+  if (forestMask) {
+    for (let i = 0; i < CELLS; i++) if (!forestMask[i]) { cover[i] = COVER.GRASS; canopy[i] = 0; }
+    return { cover, canopy, changedDay };
+  }
 
   // 3–4 natural glades, kept away from the middle so the demo cut lands in closed forest
   const r = rng(`${seed}:glades`);
@@ -121,6 +129,23 @@ export function makeWorld0(seed: string): World {
   }
   return { cover, canopy, changedDay };
 }
+
+/** A 0/1 cell mask as base64 bits (16 384 cells → ~2.7 KB). */
+export function encodeMask(mask: Uint8Array): string {
+  const bytes = new Uint8Array(Math.ceil(mask.length / 8));
+  for (let i = 0; i < mask.length; i++) if (mask[i]) bytes[i >> 3] |= 1 << (i & 7);
+  return bytesToBase64(bytes);
+}
+export function decodeMask(b64: string, n = CELLS): Uint8Array {
+  const bytes = base64ToBytes(b64);
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) mask[i] = (bytes[i >> 3] >> (i & 7)) & 1;
+  return mask;
+}
+
+/** A session's starting forest (real-tile mask when it has one). */
+export const world0Of = (s: { seed: string; forestMask?: string }): World =>
+  makeWorld0(s.seed, s.forestMask ? decodeMask(s.forestMask) : undefined);
 
 export const cloneWorld = (w: World): World => ({ cover: new Uint8Array(w.cover), canopy: new Uint8Array(w.canopy), changedDay: new Int16Array(w.changedDay) });
 
@@ -273,8 +298,14 @@ export interface SimSessionInfo {
   protectedAreas: SimProtectedArea[];
   passes: SimPassSummary[];
   createdAt: string;
+  /** Real-tile forest mask (base64 bits, 1 = forest) when seeded from Sentinel-2. */
+  forestMask?: string;
+  /** The real Sentinel-2 image the forest was seeded from. */
+  realTile?: { date: string; sceneId: string; forestShare: number };
+  /** Why the real tile wasn't used (synthetic forest instead). */
+  seedNote?: string;
 }
 
-export interface SimCreateRequest { name?: string; lat?: number; lng?: number; }
+export interface SimCreateRequest { name?: string; lat?: number; lng?: number; seedFromReal?: boolean; }
 export interface SimEventsRequest { tool: SimTool; cells: string; }
 export interface SimPassRequest { cloudy?: boolean; }

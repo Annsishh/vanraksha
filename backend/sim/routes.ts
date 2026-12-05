@@ -3,7 +3,8 @@ import { newJobId, processMonitoringJob } from '../pipeline';
 import type { AppRoute } from '../app';
 import type { AlertEvent, Store, WatchEntry } from '../store';
 import type { Coords } from '../data_fetcher/sentinel_fetcher';
-import { CELL_M, GRID, PASS_DAYS, SIM_TOOLS, lossHa, type SimProtectedArea, type SimSessionInfo } from './model';
+import { CELL_M, GRID, PASS_DAYS, SIM_TOOLS, encodeMask, lossHa, type SimProtectedArea, type SimSessionInfo } from './model';
+import { forestMaskFromBands, type RealTile } from './real_tile';
 import {
   DEFAULT_SIM_COORDS, DEFAULT_SIM_NAME, MAX_PASSES, addCut, createSession, sceneIdFor, sessionWorld0, startPass, worldOnDay,
 } from './session';
@@ -20,6 +21,7 @@ import { synthBands, synthTrueColor } from './synth';
 //   POST /api/sim/sessions/:id/pass           {cloudy?} — satellite pass through the REAL pipeline
 //   GET  /api/sim/sessions/:id/scene/:day.jpg what the satellite saw on a sim day
 //   POST /api/sim/sessions/:id/reset          fresh session (new area id), old watch removed
+//   GET  /api/sim/sessions/:id/ground.jpg     the real Sentinel-2 picture a seeded forest came from
 //
 // Changing the simulation and running passes need an officer: a pass sends
 // real (labelled) alerts to the configured channels.
@@ -32,12 +34,16 @@ export interface SimRouteDeps {
   store: Store;
   real: SimRealDeps;
   newId?: () => string;
+  /** Newest clear Sentinel-2 image of a tile ({seedFromReal: true}); omit to always use the synthetic forest. */
+  fetchRealTile?: (coords: Coords) => Promise<RealTile>;
 }
 
 const SESSION_ID = /^ses_[a-z0-9_]{2,24}$/;
 const round2 = (v: number) => Math.round(v * 100) / 100;
 /** Protected-area lookup at session creation gives up after this long (the pass looks again anyway). */
 const PA_LOOKUP_MS = 15000;
+/** Seeding from the real tile gives up after this long and keeps the synthetic forest. */
+const REAL_TILE_MS = 30000;
 
 const withTimeout = <T>(p: Promise<T>, ms: number) => new Promise<T>((resolve, reject) => {
   const t = setTimeout(() => reject(new Error('timed out')), ms);
@@ -67,6 +73,22 @@ export function simRoutes(deps: SimRouteDeps): AppRoute {
       }
     };
 
+    /** The real tile's forest mask and picture, or why not. */
+    const seedFromReal = async (coords: Coords) => {
+      if (!deps.fetchRealTile) return { ok: false as const, error: 'not configured' };
+      try {
+        const tile = await withTimeout(deps.fetchRealTile(coords), REAL_TILE_MS);
+        const { mask, forestShare } = forestMaskFromBands(tile.bands);
+        return {
+          ok: true as const, mask: encodeMask(mask), image: tile.imageBase64,
+          realTile: { date: tile.date, sceneId: tile.sceneId, forestShare: Math.round(forestShare * 1000) / 1000 },
+        };
+      } catch (err) {
+        console.warn(`[Sim] real tile not used: ${(err as Error).message}`);
+        return { ok: false as const, error: (err as Error).message };
+      }
+    };
+
     r.get('/api/sim/config', (_req, res) => {
       res.json({ defaultCoords: DEFAULT_SIM_COORDS, defaultName: DEFAULT_SIM_NAME, passDays: PASS_DAYS, tools: SIM_TOOLS, grid: GRID, cellM: CELL_M });
     });
@@ -83,8 +105,15 @@ export function simRoutes(deps: SimRouteDeps): AppRoute {
       }
       try {
         const name = typeof req.body?.name === 'string' ? req.body.name : undefined;
-        const s = createSession({ id: deps.newId?.(), name, coords, now: now(), protectedAreas: await lookupProtectedAreas(coords) });
+        const [protectedAreas, seeded] = await Promise.all([
+          lookupProtectedAreas(coords),
+          req.body?.seedFromReal === true ? seedFromReal(coords) : Promise.resolve(null),
+        ]);
+        let s = createSession({ id: deps.newId?.(), name, coords, now: now(), protectedAreas });
+        if (seeded?.ok) s = { ...s, forestMask: seeded.mask, realTile: seeded.realTile };
+        else if (seeded) s = { ...s, seedNote: `Real tile unavailable (${seeded.error}) — synthetic forest` };
         await deps.store.saveSimSession(s);
+        if (seeded?.ok && seeded.image) await deps.store.saveSimGround(s.id, seeded.image);
         await deps.store.saveWatch(simWatch(s));
         console.log(`[Sim] Session ${s.id} at ${coords.lat}, ${coords.lng}: ${s.protectedAreas.map((p) => p.name).join(', ') || 'no protected area'}`);
         res.json(s);
@@ -158,11 +187,27 @@ export function simRoutes(deps: SimRouteDeps): AppRoute {
         const s = await load(req.params.id);
         if (!s) { res.status(404).json({ error: 'Simulation not found' }); return; }
         // A new session id = a new area id, so alert de-duplication doesn't swallow a repeat demo
-        const fresh = createSession({ id: deps.newId?.(), name: s.name, coords: s.coords, now: now(), protectedAreas: s.protectedAreas });
+        const fresh: SimSessionInfo = {
+          ...createSession({ id: deps.newId?.(), name: s.name, coords: s.coords, now: now(), protectedAreas: s.protectedAreas }),
+          // Same forest as before the cuts (real-tile seeding is kept)
+          ...(s.forestMask ? { forestMask: s.forestMask, realTile: s.realTile } : {}),
+          seed: s.seed,
+        };
         await deps.store.saveSimSession(fresh);
+        const ground = await deps.store.getSimGround(s.id);
+        if (ground) await deps.store.saveSimGround(fresh.id, ground);
         await deps.store.saveWatch(simWatch(fresh));
         await deps.store.removeWatch(s.aoi_id);
         res.json(fresh);
+      } catch (err) { fail(res, err); }
+    });
+
+    r.get('/api/sim/sessions/:id/ground.jpg', async (req, res) => {
+      try {
+        if (!/^ses_[a-z0-9_]{2,24}$/.test(req.params.id)) { res.status(404).json({ error: 'Not found' }); return; }
+        const jpg = await deps.store.getSimGround(req.params.id);
+        if (!jpg) { res.status(404).json({ error: 'This simulation uses the synthetic forest' }); return; }
+        res.set('Cache-Control', 'private, max-age=3600').type('image/jpeg').send(Buffer.from(jpg, 'base64'));
       } catch (err) { fail(res, err); }
     });
 

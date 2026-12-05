@@ -143,6 +143,12 @@ The simulator is a 3D forest standing for one real 1.28 km tile inside a real pr
   | **F** | show the frame rate |
 
   Sounds are synthesised with WebAudio, so there are no audio files and they work offline. Resolution drops by itself on a slow laptop.
+- **Real forest.** A new session is seeded from the tile's newest clear Sentinel-2 image:
+  - cells with NDVI of at least 0.45 become trees, so real rivers, roads and clearings show up;
+  - the real true-colour picture becomes the ground;
+  - if Planetary Computer is slow, the synthetic forest is used instead.
+- **Cloudy (monsoon) pass.** Clouds hide the forest from Sentinel-2, so there is no clear optical image or pass-to-pass pair. Sentinel-1 radar sees the clearing through the cloud and raises the alert on its own.
+- **Below the detection limit.** A few scattered trees (well under 0.3 ha) raise no alert, and the result card explains why. This is the honest limit of 10 m imagery.
 - **Resetting** starts a fresh session, so a repeat demo alerts again.
 - **Code:** [`backend/sim/`](backend/sim/).
 

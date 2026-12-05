@@ -142,6 +142,14 @@ export class RedisWatcherState implements Store {
     return raw ? JSON.parse(raw) : null;
   }
 
+  async saveSimGround(id: string, jpegBase64: string): Promise<void> {
+    await this.client.set(`sim:ground:${id}`, jpegBase64, 'EX', SIM_SESSION_TTL_SECONDS);
+  }
+
+  async getSimGround(id: string): Promise<string | null> {
+    return this.client.get(`sim:ground:${id}`);
+  }
+
   async ping() {
     try { return (await this.client.ping()) === 'PONG'; } catch { return false; }
   }

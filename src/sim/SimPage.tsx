@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Axe, Bell, CheckCircle2, ExternalLink, Flame, FlaskConical, Footprints, Hand, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees,
+  ArrowLeft, Axe, Bell, CheckCircle2, CloudRain, ExternalLink, Flame, FlaskConical, Footprints, Hand, Info, Loader2, Pickaxe, RotateCcw, Route, Satellite, ShieldAlert, TreePine, Trees,
   Volume2, VolumeX, X,
 } from 'lucide-react';
-import { encodeCells, fromWireEvent, lossHa, makeWorld0, simDate, worldAt, type SimPassSummary, type SimSessionInfo, type SimTool } from '../../backend/sim/model';
+import { encodeCells, fromWireEvent, lossHa, simDate, world0Of, worldAt, type SimPassSummary, type SimSessionInfo, type SimTool } from '../../backend/sim/model';
 import { api, type AreaRecord, type Health } from '../lib/api';
 import { useSession } from '../lib/auth';
 import { useLiveEvent } from '../lib/live';
@@ -16,7 +16,7 @@ import { treeLayout } from './geometry';
 import { simApi, savedSessionId, saveSessionId, SimApiError } from './api';
 import {
   BRUSH_MAX_M, BRUSH_MIN_M, BRUSH_TOOLS, PRIORITY_STYLE, ROAD_RADIUS_M, TOOLS, TOOL_INFO,
-  clampBrush, cutStats, deliveryText, toolCells, toolForKey, withLocalTool, type Tool,
+  belowDetection, clampBrush, cutStats, deliveryText, toolCells, toolForKey, withLocalTool, type Tool,
 } from './tools';
 
 const TOOL_ICON: Record<Tool, React.ComponentType<{ size?: number }>> = {
@@ -48,6 +48,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
   const [stroke, setStroke] = useState<number[]>([]);
   const [saving, setSaving] = useState(0);
   const [passing, setPassing] = useState(false);
+  /** Monsoon pass: no clear optical image — only Sentinel-1 radar sees the ground. */
+  const [cloudy, setCloudy] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
   const [result, setResult] = useState<SimPassSummary | null>(null);
   /** The pipeline's own record of the last pass (the images it compared, its change map). */
@@ -104,7 +106,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
         } catch { /* expired or from another server: start a new one */ }
       }
       try {
-        const s = await simApi.create();
+        // "Real forest": the newest clear Sentinel-2 image of the tile decides where the trees stand
+        const s = await simApi.create({ seedFromReal: true });
         saveSessionId(s.id);
         if (live) { setSession(s); setState({ kind: 'ready' }); }
       } catch (e) {
@@ -114,8 +117,12 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     return () => { live = false; };
   }, [officer?.token]);
 
-  const world0 = useMemo(() => (session ? makeWorld0(session.seed) : null), [session?.seed]);
+  const world0 = useMemo(() => (session ? world0Of(session) : null), [session?.seed, session?.forestMask]);
   const layout = useMemo(() => (world0 && session ? treeLayout(world0, session.seed) : []), [world0]);
+  /** Where the forest came from (real Sentinel-2 or synthetic). */
+  const forestSource = session?.realTile
+    ? `Trees placed from Sentinel-2 of ${session.realTile.date} (${Math.round(session.realTile.forestShare * 100)}% forest)`
+    : session?.seedNote ?? 'Synthetic forest';
   // The forest now: every cut so far (cuts happen the day after the last pass) + the stroke being painted
   const saved = useMemo(
     () => (session && world0 ? worldAt(world0, session.events.map(fromWireEvent), session.clockDay + 1) : null),
@@ -231,7 +238,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
     try {
       // With context cached a pass takes ~1 s: keep the satellite on screen for one full crossing
       const [{ summary, session: next }] = await Promise.all([
-        simApi.pass(session.id),
+        simApi.pass(session.id, cloudy),
         new Promise((r) => setTimeout(r, PASS_ANIM_MS)),
       ]);
       setSession(next);
@@ -275,7 +282,8 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
 
       <main className="relative flex-1 min-h-0">
         {state.kind === 'ready' && world && (
-          <ForestScene world={world} layout={layout} falling={falling} pointer={walk ? undefined : pointer} painting={!walk && tool !== 'look'}
+          <ForestScene world={world} world0={world0 ?? undefined} groundUrl={session?.realTile ? simApi.groundUrl(session.id) : undefined}
+            layout={layout} falling={falling} pointer={walk ? undefined : pointer} painting={!walk && tool !== 'look'}
             walk={walk} onWalkExit={() => setWalk(false)}>
             {tool !== 'look' && !passing && !walk && (
               <BrushRing at={cursor} active={stroke.length > 0}
@@ -298,6 +306,9 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
                 {stats.sinceLastPassHa > 0.004 ? <><b className="text-amber-200">{stats.sinceLastPassHa.toFixed(2)} ha</b> since the last satellite pass</> : 'Nothing new since the last satellite pass'}
                 {saving > 0 && ' · saving…'}
               </p>
+              {tool === 'chainsaw' && (
+                <p className="text-[11px] text-sky-200/80 flex gap-1.5"><Info size={12} className="shrink-0 mt-0.5" />One tree is a fraction of one 10 m satellite pixel — Sentinel-2 needs roughly 0.3 ha of clearing to see it.</p>
+              )}
               {byType && stats.totalHa > 0 && (
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
                   {([['felled', 'felled', '#b08a5a'], ['bare', 'mine pit', '#e76624'], ['water', 'flooded pit', '#338ced'], ['burned', 'burnt', '#e24d8b'], ['road', 'road', '#9887ef']] as const)
@@ -309,6 +320,7 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
                     ))}
                 </div>
               )}
+              <p className="text-[11px] text-white/45">{forestSource}</p>
               <div className={`rounded-lg px-2.5 py-2 text-xs flex gap-2 ${strictPa ? 'bg-red-500/10 border border-red-400/30 text-red-100' : 'bg-white/5 border border-white/10 text-white/65'}`}>
                 <ShieldAlert size={14} className="shrink-0 mt-0.5" />
                 {strictPa
@@ -354,6 +366,11 @@ export default function SimPage({ navigate }: { navigate: (hash: string) => void
                   <Footprints size={15} /> {walk ? 'Fly' : 'Walk'}
                 </button>
                 <button onClick={reset} disabled={passing} className="btn-secondary py-2" title="Start over with a fresh forest"><RotateCcw size={15} /> Reset</button>
+                <button onClick={() => setCloudy((c) => !c)} disabled={passing} aria-pressed={cloudy}
+                  className={`btn-secondary py-2 ${cloudy ? 'border-sky-400/60 text-sky-100 bg-sky-500/10' : ''}`}
+                  title="Monsoon: clouds hide the forest from Sentinel-2 — only Sentinel-1 radar sees through">
+                  <CloudRain size={15} /> {cloudy ? 'Cloudy' : 'Clear'}
+                </button>
                 <button onClick={runPass} disabled={passing || saving > 0} className="btn-primary py-2 px-4 bg-amber-400 text-black hover:bg-amber-300">
                   {passing ? <Loader2 size={16} className="animate-spin" /> : <Satellite size={16} />}
                   {passing ? 'Satellite pass…' : 'Satellite pass'}
@@ -446,6 +463,17 @@ function ResultCard({ result: r, record, deliveries, onClose, onOpen }: {
           <button className="ml-auto text-white/40 hover:text-white" onClick={onClose} aria-label="Close"><X size={15} /></button>
         </div>
 
+        {r.cloudy && (
+          <p className="rounded-lg bg-sky-500/10 border border-sky-400/30 px-3 py-2 text-xs text-sky-100">
+            Monsoon pass: clouds hid the forest from Sentinel-2. Only Sentinel-1 radar saw the ground — through the cloud.
+          </p>
+        )}
+        {belowDetection(r) && (
+          <p className="rounded-lg bg-white/5 border border-white/10 px-3 py-2 text-xs text-white/75">
+            <b>Below the detection limit.</b> You cut {r.canopyLostHa.toFixed(2)} ha, but in pieces too small or too scattered for 10 m satellite pixels
+            (roughly 0.3 ha of clearing is needed). Selective logging of single trees is the hardest case for any satellite — rangers and citizen reports cover it.
+          </p>
+        )}
         {r.legal && (
           <div className={`rounded-lg px-3 py-2 text-sm ${r.legal.verdict === 'likely_illegal' ? 'bg-red-500/10 border border-red-400/30' : 'bg-white/5 border border-white/10'}`}>
             <p className="font-semibold">{VERDICT_TEXT[r.legal.verdict] ?? r.legal.verdict}</p>

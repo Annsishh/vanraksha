@@ -17,6 +17,7 @@ import { getFireHotspots, getFirmsKey } from './backend/sources/firms';
 import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { buildScanDeps } from './backend/scan_deps';
 import { simRoutes } from './backend/sim/routes';
+import { fetchRealTile } from './backend/sim/real_tile';
 import { autopilotRoutes } from './backend/autopilot/routes';
 import { fetchWorldCoverRasters } from './backend/autopilot/plan';
 import { transferRoutes } from './backend/field_transfer';
@@ -141,6 +142,8 @@ async function startServer() {
     })] : []),
     ...(SIM_ENABLED ? [simRoutes({
     store,
+    // "Real forest": seed the simulated tile from its newest clear Sentinel-2 image
+    fetchRealTile: (coords) => fetchRealTile(coords, http),
     real: {
       context: real.context, fetchBiomass: real.fetchBiomass, previousLoss: real.previousLoss, onProgress: real.onProgress,
       afterScan: (record) => scan.afterScan(record, Date.now()),

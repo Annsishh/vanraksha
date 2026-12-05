@@ -111,13 +111,12 @@ describe('buildSimDeps — every window sees the forest of its own date', () => 
     expect(r.lossSqKm).toBeGreaterThanOrEqual(RADAR_MIN_SQKM);
   });
 
-  it('a cloudy pass hides the newest image; pass-to-pass falls back to two older clear passes', async () => {
+  it('a cloudy (monsoon) pass hides the newest image and leaves no clear pass-to-pass pair', async () => {
     const cloudy = buildSimDeps(passing, { store }, { cloudy: true });
     const ts = await cloudy.fetchTimeseries(passing.coords);
     expect(ts.windows[0].status).toBe('no_data');
     expect(ts.windows[0].reason).toMatch(/cloud/i);
-    const pair = (await cloudy.fetchRecentPair!(passing.coords))!;
-    expect(pair.latest.date).toBe(simDate(passing.startDate, passing.clockDay - PASS_DAYS));
+    expect(await cloudy.fetchRecentPair!(passing.coords)).toBeNull();
   });
 
   it('YOLO is not run on simulated imagery; land cover excludes nothing; NDVI history is evergreen', async () => {

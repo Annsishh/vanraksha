@@ -29,7 +29,7 @@ const post = (body: unknown = {}): RequestInit => ({ method: 'POST', headers: { 
 
 export const simApi = {
   config: () => req<SimConfig>('/api/sim/config'),
-  create: (body: { name?: string; lat?: number; lng?: number } = {}) => req<SimSessionInfo>('/api/sim/sessions', post(body)),
+  create: (body: { name?: string; lat?: number; lng?: number; seedFromReal?: boolean } = {}) => req<SimSessionInfo>('/api/sim/sessions', post(body)),
   get: (id: string) => req<SimSessionInfo>(`/api/sim/sessions/${encodeURIComponent(id)}`),
   cut: (id: string, tool: SimTool, cells: string) =>
     req<{ session: SimSessionInfo; canopyLostHa: number }>(`/api/sim/sessions/${encodeURIComponent(id)}/events`, post({ tool, cells })),
@@ -37,6 +37,7 @@ export const simApi = {
     req<{ summary: SimPassSummary; session: SimSessionInfo }>(`/api/sim/sessions/${encodeURIComponent(id)}/pass`, post({ cloudy })),
   reset: (id: string) => req<SimSessionInfo>(`/api/sim/sessions/${encodeURIComponent(id)}/reset`, post()),
   sceneUrl: (id: string, day: number) => `/api/sim/sessions/${encodeURIComponent(id)}/scene/${day}.jpg`,
+  groundUrl: (id: string) => `/api/sim/sessions/${encodeURIComponent(id)}/ground.jpg`,
 };
 
 const SESSION_KEY = 'vanrakshak.sim.session';
