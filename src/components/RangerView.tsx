@@ -81,7 +81,7 @@ function RangerDesk({ onOpen }: { onOpen: (aoiId: string) => void }) {
         <Stat label="Checked this week" icon={<ClipboardCheck size={14} />} value={stats.verified7d} hint={`${stats.escalated7d} escalated · 7 days`} />
       </div>
 
-      <div className="grid xl:grid-cols-5 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
         <Card className="xl:col-span-3" title="Response queue" icon={<Radio size={16} />}
           subtitle={`Overdue first, then severity, then oldest · urgent alerts escalate after ${fmtMin(data.escalateAfterMin)} without a response`}>
           {data.queue.length ? (
@@ -108,7 +108,7 @@ function RangerDesk({ onOpen }: { onOpen: (aoiId: string) => void }) {
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card title="Citizen reports to check" icon={<MapPin size={16} />} subtitle="Photos from the public, newest first">
           {data.reportsToCheck.length ? (
             <ul className="space-y-3 max-h-[30rem] overflow-y-auto pr-1">

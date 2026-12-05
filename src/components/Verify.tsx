@@ -16,9 +16,9 @@ export function VerdictTag({ v }: { v: Verification }) {
   const m = VERDICT_UI[v.verdict];
   const Icon = m.icon;
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: m.color }}
+    <span className="text-[11px] font-medium" style={{ color: m.color }}
       title={`${v.by ? `${v.by} · ` : ''}${new Date(v.at).toLocaleString()}${v.note ? ` — ${v.note}` : ''}${v.relay ? ` · relayed phone-to-phone by QR from ${v.relay.from} (${v.relay.hops} hop(s)), fingerprint intact, ${v.relay.device ? `signed by ${v.relay.deviceLabel ?? v.relay.device}` : 'unsigned'}` : ''}`}>
-      <Icon size={12} />{m.label}
+      <Icon size={12} className="inline align-[-2px] mr-1" />{m.label}
       {/* Checked on the ground with no network and passed on by QR (airplane mode) */}
       {v.relay && <span className="font-normal text-white/55"> · relayed via {v.relay.from} · intact{v.relay.device ? ` · signed by ${v.relay.deviceLabel ?? 'a registered phone'} ✓` : ' · unsigned'}</span>}
       {v.photo && <FieldPhoto b64={v.photo} />}
@@ -64,9 +64,9 @@ const REJECTION_TEXT: Record<TransferRejection['reason'], string> = {
 /** A field check relayed phone-to-phone by QR that the server refused (officers only). */
 export function RejectionTag({ r }: { r: TransferRejection }) {
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-300"
+    <span className="text-[11px] font-medium text-red-300"
       title={`${r.detail} · sealed on ${r.from}${r.uploadedBy ? `, uploaded by ${r.uploadedBy}` : ''} · ${new Date(r.at).toLocaleString()}`}>
-      <XCircle size={12} />{REJECTION_TEXT[r.reason]}
+      <XCircle size={12} className="inline align-[-2px] mr-1" />{REJECTION_TEXT[r.reason]}
       <span className="font-normal text-white/55"> · relayed check from {r.from}{r.uploadedBy ? ` via ${r.uploadedBy}` : ''}</span>
     </span>
   );
