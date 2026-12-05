@@ -265,6 +265,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `GET /api/districts/states` · `GET /api/districts?state=&q=` · `GET /api/districts/:id` | Autopilot: bundled district boundaries |
 | `POST /api/autopilot/plan` `{districtId}` · `POST /api/autopilot` `{districtId, keepWatching?}` (officer) · `GET /api/autopilot[/:id]` | Autopilot: plan a district, start a run, runs and progress |
 | `PATCH /api/autopilot/:id` `{keepWatching}` · `POST /api/autopilot/:id/check` (officer) | Autopilot ON/OFF; "Run now" (look for new Sentinel-2 images at once) |
+| `POST /api/autopilot[/plan]` `{boundaryId}` | Autopilot over an uploaded division or range (Boundaries → "Monitoring area"; never part of the legal check) |
 | `POST /api/field/transfer` `{envelope, uploadedBy?}` (officer) | A field check relayed phone-to-phone by QR (airplane mode): fingerprint re-checked, replays rejected |
 | `POST /api/sim/sessions` · `…/:id/events` · `…/:id/pass` · `…/:id/reset` · `GET …/:id/scene/:day.jpg` | Forest simulator (`SIM_ENABLED`, officer) |
 

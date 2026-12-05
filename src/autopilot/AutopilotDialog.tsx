@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bot, Loader2, MapPinned, Play, Search, ShieldAlert, X } from 'lucide-react';
-import { api, type AutopilotPlan, type DistrictSummary } from '../lib/api';
+import { api, type AutopilotPlan, type AutopilotTarget, type DistrictSummary } from '../lib/api';
 import { MapView } from '../components/MapView';
 import { matchDistricts, outlineBounds, planLine } from './helpers';
 
@@ -8,6 +8,11 @@ import { matchDistricts, outlineBounds, planLine } from './helpers';
 // Autopilot popup (Scan page): pick a state and a district — no coordinates —
 // preview what will be screened, then start. The run opens in the region view.
 // ---------------------------------------------------------------------------
+
+/** Pseudo-state for uploaded monitoring areas (divisions / ranges). */
+const UPLOADED = 'Uploaded boundary';
+const targetOf = (d: DistrictSummary): AutopilotTarget =>
+  d.id.startsWith('boundary:') ? { boundaryId: d.id.slice('boundary:'.length) } : { districtId: d.id };
 
 export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; onStarted: (regionId: string) => void }) {
   const [states, setStates] = useState<{ name: string; districts: number }[] | null>(null);
@@ -22,19 +27,24 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
   /** Autopilot ON: re-screen the district whenever a new Sentinel-2 image covers it. */
   const [keepWatching, setKeepWatching] = useState(true);
 
+  /** Uploaded divisions / ranges (Boundaries → "Monitoring area"), shown as an extra "state". */
+  const [areas, setAreas] = useState<DistrictSummary[]>([]);
   useEffect(() => {
     api.districtStates().then((s) => { setStates(s); if (s.length) setState(s[0].name); }).catch((e) => setError(e.message));
+    api.boundaries().then((bs) => setAreas(bs.filter((b) => b.kind === 'monitoring_area')
+      .map((b) => ({ id: `boundary:${b.id}`, name: b.name, state: UPLOADED, bbox: b.bbox })))).catch(() => {});
   }, []);
   useEffect(() => {
     if (!state) return;
     setDistricts([]); setPicked(null); setPlan(null); setQuery('');
+    if (state === UPLOADED) { setDistricts(areas); return; }
     api.districts(state).then(setDistricts).catch((e) => setError(e.message));
   }, [state]);
   useEffect(() => {
     if (!picked) return;
     let live = true;
     setPlan(null); setPlanning(true); setError(null);
-    api.autopilotPlan(picked.id)
+    api.autopilotPlan(targetOf(picked))
       .then((p) => { if (live) setPlan(p); })
       .catch((e) => { if (live) setError(e.message); })
       .finally(() => { if (live) setPlanning(false); });
@@ -53,7 +63,7 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
     if (!picked) return;
     setStarting(true); setError(null);
     try {
-      const { region } = await api.autopilotStart(picked.id, keepWatching);
+      const { region } = await api.autopilotStart(targetOf(picked), keepWatching);
       onStarted(region.id);
     } catch (e) {
       const msg = (e as Error).message;
@@ -79,7 +89,7 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
               <p className="text-[11px] uppercase tracking-wider text-white/50 mb-1.5">State</p>
               <div className="flex flex-wrap gap-1.5">
                 {states === null && <span className="text-xs text-white/50">Loading…</span>}
-                {states?.map((s) => (
+                {[...(states ?? []), ...(areas.length ? [{ name: UPLOADED, districts: areas.length }] : [])].map((s) => (
                   <button key={s.name} onClick={() => setState(s.name)}
                     className={`rounded-lg px-3 py-1.5 text-sm border ${state === s.name ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100' : 'border-white/10 text-white/70 hover:bg-white/5'}`}>
                     {s.name} <span className="text-white/40 text-xs">{s.districts}</span>
@@ -105,7 +115,7 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
               ))}
               {state && !shown.length && <li className="px-3 py-2 text-xs text-white/50">{districts.length ? 'No district matches' : 'Loading districts…'}</li>}
             </ul>
-            <p className="text-[10px] text-white/40">District outlines: geoBoundaries (LGD, ODbL). Indicative only.</p>
+            <p className="text-[10px] text-white/40">District outlines: geoBoundaries (LGD, ODbL). Indicative only. Upload a division or range under Boundaries → “Monitoring area”.</p>
           </div>
 
           <div className="md:col-span-3 space-y-3 min-w-0">
@@ -115,7 +125,7 @@ export function AutopilotDialog({ onClose, onStarted }: { onClose: () => void; o
             {planning && <p className="text-sm text-white/65 flex items-center gap-2"><Loader2 size={14} className="animate-spin" />Planning — reading ESA WorldCover for {picked?.name}…</p>}
             {plan && (
               <div className="space-y-2">
-                <p className="text-base font-semibold">{plan.district.name}, {plan.district.state}</p>
+                <p className="text-base font-semibold">{[plan.district.name, plan.district.state].filter(Boolean).join(', ')}</p>
                 <p className="text-sm text-white/75">{planLine(plan)}</p>
                 <p className="text-xs text-white/50">
                   Forest mask: {plan.landcover} (tiles with ≥ {Math.round(plan.minForest * 100)}% tree cover). Each tile is compared with the same season last year on Sentinel-2;

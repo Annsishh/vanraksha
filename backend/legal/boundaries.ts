@@ -13,11 +13,12 @@ export type BoundaryKind =
   | 'reserved_forest'     // restricted: notified reserved / protected forest
   | 'protected_area'      // restricted: national park, sanctuary, tiger reserve…
   | 'no_go'               // restricted: any other zone where clearing is prohibited
-  | 'context';            // shown only (e.g. proposed reserve, eco-sensitive buffer)
+  | 'context'             // shown only (e.g. proposed reserve, eco-sensitive buffer)
+  | 'monitoring_area';    // a forest division or range for Autopilot — never part of the legal check
 
 export const PERMITTED_KINDS: BoundaryKind[] = ['mining_lease', 'approved_diversion'];
 export const RESTRICTED_KINDS: BoundaryKind[] = ['reserved_forest', 'protected_area', 'no_go'];
-export const USER_KINDS: BoundaryKind[] = ['mining_lease', 'approved_diversion', 'reserved_forest', 'no_go'];
+export const USER_KINDS: BoundaryKind[] = ['mining_lease', 'approved_diversion', 'reserved_forest', 'no_go', 'monitoring_area'];
 
 export const KIND_LABEL: Record<BoundaryKind, string> = {
   mining_lease: 'Mining lease',
@@ -26,6 +27,7 @@ export const KIND_LABEL: Record<BoundaryKind, string> = {
   protected_area: 'Protected area',
   no_go: 'No-go zone',
   context: 'Context boundary',
+  monitoring_area: 'Monitoring area (division / range)',
 };
 
 /** One ring = closed list of [lng, lat]. Rings of a boundary are filled with the even-odd rule. */

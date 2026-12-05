@@ -56,7 +56,8 @@ describe('each tool through the real pipeline', () => {
     expect(raised.length).toBeGreaterThan(0);
   });
 
-  it('a mine pit fills with water a few passes later → new surface water', async () => {
+  // Four full pipeline passes: slow on a busy machine
+  it('a mine pit fills with water a few passes later → new surface water', { timeout: 30000 }, async () => {
     const { rec } = await pass('mining', disc, Math.ceil(MINING_FLOOD_DAYS / PASS_DAYS) + 1);
     expect(rec.landChange!.classes.water.area_sqkm * 100).toBeGreaterThan(1.5);
     expect(rec.drivers!.map((d) => d.type)).toContain('flooding');

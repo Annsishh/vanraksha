@@ -74,7 +74,7 @@ export function evaluateScan(
       dedupKey: `${record.aoi_id}:${type}:${evidenceDate}`,
       params: {
         where, ...params, ...(conf ? { confidence: conf.score, confirmation: conf.confirmation } : {}),
-        ...(record.autopilot ? { autopilot: `${record.autopilot.district}, ${record.autopilot.state}` } : {}),
+        ...(record.autopilot ? { autopilot: [record.autopilot.district, record.autopilot.state].filter(Boolean).join(', ') } : {}),
       },
       ...(record.simulation ? { simulation: true } : {}),
     });

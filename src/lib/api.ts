@@ -59,6 +59,8 @@ export interface Delivery { channel: string; ok: boolean; detail?: string; }
 export interface AutopilotTile { i: number; row: number; col: number; s: RegionTile['status']; lat: number; lng: number; lossHa?: number; flagged?: boolean; watchId?: string }
 export interface AutopilotStatus { region: Region; progress: RegionProgress; tiles: AutopilotTile[] }
 
+export type AutopilotTarget = { districtId: string } | { boundaryId: string };
+
 /** Autopilot: a district and its screening plan. */
 export interface DistrictSummary { id: string; name: string; state: string; bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number } }
 export interface AutopilotPlan {
@@ -164,8 +166,9 @@ export const api = {
 
   districtStates: () => request<{ name: string; districts: number }[]>('/api/districts/states'),
   districts: (state: string) => request<DistrictSummary[]>(`/api/districts?state=${encodeURIComponent(state)}`),
-  autopilotPlan: (districtId: string) => request<AutopilotPlan>('/api/autopilot/plan', json({ districtId })),
-  autopilotStart: (districtId: string, keepWatching = true) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ districtId, keepWatching })),
+  /** Target: a bundled district ({districtId}) or an uploaded monitoring area ({boundaryId}). */
+  autopilotPlan: (target: AutopilotTarget) => request<AutopilotPlan>('/api/autopilot/plan', json(target)),
+  autopilotStart: (target: AutopilotTarget, keepWatching = true) => request<{ region: Region; progress: RegionProgress }>('/api/autopilot', json({ ...target, keepWatching })),
   autopilotSetWatching: (id: string, keepWatching: boolean) =>
     request<{ keepWatching: boolean; checkEveryMinutes: number }>(`/api/autopilot/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keepWatching }) }),
   autopilotCheckNow: (id: string) => request<{ regionId: string; images: number; tilesQueued: number; lastSeen?: string }>(`/api/autopilot/${encodeURIComponent(id)}/check`, json({})),

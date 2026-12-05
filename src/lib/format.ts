@@ -94,6 +94,7 @@ export const BOUNDARY_GROUP: Record<BoundaryKind, { group: 'permitted' | 'restri
   protected_area: { group: 'restricted', color: '#e24d8b', label: 'Protected area' },
   no_go: { group: 'restricted', color: '#e24d8b', label: 'No-go zone' },
   context: { group: 'context', color: '#d0d0d0', label: 'Context boundary' },
+  monitoring_area: { group: 'context', color: '#fbbf24', label: 'Monitoring area (division / range)' },
 };
 
 /**

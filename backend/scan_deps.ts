@@ -73,7 +73,8 @@ export function buildScanDeps(env: ScanEnvironment) {
     exposure: ctx.exposure,
     elevations: ctx.elevations,
     protectedBoundaries: ctx.protectedBoundaries,
-    userBoundaries: (bbox) => store.boundariesIn(bbox),
+    // Monitoring areas (Autopilot divisions/ranges) say where to look, not what is legal
+    userBoundaries: async (bbox) => (await store.boundariesIn(bbox)).filter((b) => b.kind !== 'monitoring_area'),
   };
 
   /**

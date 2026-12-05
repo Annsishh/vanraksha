@@ -12,6 +12,7 @@ const KINDS: { id: BoundaryKind; hint: string }[] = [
   { id: 'approved_diversion', hint: 'Forest land diverted under the Forest (Conservation) Act' },
   { id: 'reserved_forest', hint: 'Notified reserved/protected forest — clearing is flagged' },
   { id: 'no_go', hint: 'Any other zone where clearing is prohibited' },
+  { id: 'monitoring_area', hint: 'A forest division or range for Autopilot to watch (not used in the legal check)' },
 ];
 
 export function BoundaryView() {

@@ -86,9 +86,17 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
       return null;
     };
 
-    const district = (req: express.Request, res: express.Response): District | null => {
+    /** The area to watch: a bundled district, or an uploaded monitoring area (division / range). */
+    const district = async (req: express.Request, res: express.Response): Promise<District | null> => {
+      const boundaryId = typeof req.body?.boundaryId === 'string' ? req.body.boundaryId : '';
+      if (boundaryId) {
+        const b = (await deps.store.listBoundaries()).find((x) => x.id === boundaryId);
+        if (!b) { res.status(404).json({ error: 'Boundary not found' }); return null; }
+        if (b.kind !== 'monitoring_area') { res.status(400).json({ error: 'Only a monitoring area (division / range) can be watched by Autopilot' }); return null; }
+        return { id: `boundary-${b.id}`, name: b.name, state: '', bbox: b.bbox, rings: b.rings };
+      }
       const id = typeof req.body?.districtId === 'string' ? req.body.districtId : '';
-      if (!id) { res.status(400).json({ error: 'districtId is required' }); return null; }
+      if (!id) { res.status(400).json({ error: 'districtId or boundaryId is required' }); return null; }
       const d = getDistrict(id);
       if (!d) { res.status(404).json({ error: 'District not found' }); return null; }
       return d;
@@ -109,7 +117,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
     });
 
     r.post('/api/autopilot/plan', async (req, res) => {
-      const d = district(req, res);
+      const d = await district(req, res);
       if (!d) return;
       try {
         const p = await planFor(d);
@@ -125,7 +133,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
     });
 
     r.post('/api/autopilot', officer, async (req, res) => {
-      const d = district(req, res);
+      const d = await district(req, res);
       if (!d) return;
       // One run per district at a time (three parallel runs of one district drew HTTP 429s from Planetary Computer)
       const running = await runningRunFor(d.id);
@@ -138,7 +146,7 @@ export function autopilotRoutes(deps: AutopilotRouteDeps): AppRoute {
       const created = now().toISOString();
       const id = deps.newId?.() ?? `reg_${Math.random().toString(36).slice(2, 10)}`;
       const region: Region = {
-        id, kind: 'district', name: `Autopilot · ${d.name}, ${d.state}`,
+        id, kind: 'district', name: `Autopilot · ${[d.name, d.state].filter(Boolean).join(', ')}`,
         userId: typeof req.body?.userId === 'string' ? req.body.userId.slice(0, 64) : 'autopilot',
         bounds: p.bounds, rows: p.rows, cols: p.cols, tileKm: REGION_TILE_KM, tileCount: p.tiles.length, createdAt: created,
         district: districtInfo(d), outline: d.rings, maxPromotions: AUTOPILOT_MAX_PROMOTIONS,
