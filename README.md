@@ -199,6 +199,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `TELEGRAM_ESCALATION_CHAT_ID` | Senior officers' group for escalations | Escalations go to the rangers' group |
 | `OFFICER_PIN`, `AUTH_SECRET` | Officer sign-in: deleting, uploading boundaries, verifying alerts | Open mode: anyone can do these (a warning is logged) |
 | `SIM_ENABLED`, `SIM_LAT`, `SIM_LNG` | Forest simulator (`/api/sim/*`, `#/sim`) and its tile | Simulator off |
+| `AUTOPILOT_ENABLED`, `AUTOPILOT_MIN_FOREST`, `AUTOPILOT_MAX_TILES` | Autopilot (whole districts) | On by default; 25% forest, 1500 tiles |
 
 `/api/health` and the header of the app show which of these are active. See `.env.example` for the tuning options (`RESCAN_INTERVAL_HOURS`, `ALERT_GROWTH_PCT`, `MIN_PATCH_SQKM`, `CARBON_TC_PER_HA`, `KAFKA_TOPIC_PREFIX`).
 
@@ -228,6 +229,23 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `GET /api/ranger` · `POST /api/alerts/:id/ack` `{by}` | Ranger desk (officer); "on my way" |
 | `POST /api/citizen/register` `{name, login, password}` · `POST /api/citizen/login` · `GET /api/citizen/me` | Citizen accounts (token in `X-Citizen-Token`) and their reports |
 | `POST /api/evidence` `{kind: area\|report, id}` · `GET /api/evidence/:ref` | Register a PDF's fingerprint; check one (genuine / superseded / altered) |
+| `GET /api/districts/states` · `GET /api/districts?state=&q=` · `GET /api/districts/:id` | Autopilot: bundled district boundaries |
+| `POST /api/sim/sessions` · `…/:id/events` · `…/:id/pass` · `…/:id/reset` · `GET …/:id/scene/:day.jpg` | Forest simulator (`SIM_ENABLED`, officer) |
+
+---
+
+## Credits
+
+Open data and libraries added for HackBites (the rulebook asks us to tell the jury):
+
+| What | Used for | Licence |
+|---|---|---|
+| [three.js](https://threejs.org), [React Three Fiber](https://github.com/pmndrs/react-three-fiber), [drei](https://github.com/pmndrs/drei) | 3D forest simulator | MIT |
+| [geoBoundaries](https://www.geoboundaries.org) IND ADM2, 2021 (source: [LGD](https://lgdirectory.gov.in) via Pathways Data) | Autopilot district outlines (`backend/data/districts/`, built by `scripts/build_districts.ts`) | ODbL 1.0 |
+| geoBoundaries IND ADM1 (source: [DataMeet](https://github.com/datameet/maps)) | Assigning districts to states | CC BY 2.5 IN |
+| [ESA WorldCover](https://esa-worldcover.org) 2021 (via Microsoft Planetary Computer) | Autopilot forest mask; cropland filter | CC BY 4.0 |
+
+District boundaries are indicative. They're for choosing what to monitor, not for legal purposes.
 
 ---
 

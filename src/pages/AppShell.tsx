@@ -72,8 +72,8 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
   const rescan = (aoiId: string) => { navigate('#/app/scan'); job.rescan(aoiId); };
 
   const kafkaUp = !!health?.kafka?.producer || !!health?.kafka?.scanWorker;
-  // The simulator is a demo feature, not a service: being off is not a fault
-  const features = Object.entries(health?.features ?? {}).filter(([k]) => k !== 'sim');
+  // Simulator and Autopilot are feature flags, not services: being off is not a fault
+  const features = Object.entries(health?.features ?? {}).filter(([k]) => k !== 'sim' && k !== 'autopilot');
   const services = health ? [health.redis, kafkaUp, ...features.map(([, v]) => v)] : [];
   const off = features.filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
 
