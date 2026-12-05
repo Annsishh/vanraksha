@@ -19,6 +19,7 @@ import { buildScanDeps } from './backend/scan_deps';
 import { simRoutes } from './backend/sim/routes';
 import { autopilotRoutes } from './backend/autopilot/routes';
 import { fetchWorldCoverRasters } from './backend/autopilot/plan';
+import { transferRoutes } from './backend/field_transfer';
 import { handleAlertEvent, sendTestAlert } from './backend/alerts/notifier';
 import { defaultChannels, TelegramChannel } from './backend/alerts/channels';
 import { TelegramBot } from './backend/alerts/telegram_bot';
@@ -133,6 +134,8 @@ async function startServer() {
   // Forest simulator: synthetic imagery, but the real context, legal check and alerting
   const real = scan.pipelineDeps();
   const routes = [
+    // Field checks relayed phone-to-phone by QR (airplane mode), uploaded when a phone gets signal
+    transferRoutes({ store }),
     ...(AUTOPILOT_ENABLED ? [autopilotRoutes({
       store, producer, regionTopic: REGION_TOPIC, fetchRasters: (bbox) => fetchWorldCoverRasters(bbox, http),
     })] : []),

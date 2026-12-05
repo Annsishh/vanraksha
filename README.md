@@ -230,6 +230,8 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `POST /api/citizen/register` `{name, login, password}` · `POST /api/citizen/login` · `GET /api/citizen/me` | Citizen accounts (token in `X-Citizen-Token`) and their reports |
 | `POST /api/evidence` `{kind: area\|report, id}` · `GET /api/evidence/:ref` | Register a PDF's fingerprint; check one (genuine / superseded / altered) |
 | `GET /api/districts/states` · `GET /api/districts?state=&q=` · `GET /api/districts/:id` | Autopilot: bundled district boundaries |
+| `POST /api/autopilot/plan` `{districtId}` · `POST /api/autopilot` `{districtId}` (officer) · `GET /api/autopilot/:id` | Autopilot: plan a district, start a run, progress |
+| `POST /api/field/transfer` `{envelope, uploadedBy?}` (officer) | A field check relayed phone-to-phone by QR (airplane mode): fingerprint re-checked, replays rejected |
 | `POST /api/sim/sessions` · `…/:id/events` · `…/:id/pass` · `…/:id/reset` · `GET …/:id/scene/:day.jpg` | Forest simulator (`SIM_ENABLED`, officer) |
 
 ---

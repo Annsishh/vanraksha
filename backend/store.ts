@@ -205,6 +205,11 @@ export interface Verification {
   accuracyM?: number;
   /** Distance from `location` to the alert spot, metres — evidence the check was done on site. */
   distanceM?: number;
+  /**
+   * Set when the check travelled phone-to-phone by QR with no network (airplane-mode
+   * transfer) before a phone with signal uploaded it. Only intact packets are recorded.
+   */
+  relay?: { from: string; uploadedBy?: string; hops: number; transferId: string; integrity: 'intact'; uploadedAt: string };
 }
 
 export const METRICS_LIMIT = 500;
