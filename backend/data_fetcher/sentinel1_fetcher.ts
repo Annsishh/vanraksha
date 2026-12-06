@@ -73,8 +73,10 @@ export async function searchS1Scenes(coords: Coords, start: Date, end: Date, htt
   }));
 }
 
-export async function fetchBackscatter(sceneId: string, bbox: BBox, size = S1_SIZE_PX, http: HttpClient = axios): Promise<Backscatter> {
-  const url = `${DATA_API_BASE}/item/bbox/${bboxToString(bbox)}/${size}x${size}.npy` +
+/** Raw VH/VV backscatter (linear power) for a crop, `size`×`size` pixels or width × height. */
+export async function fetchBackscatter(sceneId: string, bbox: BBox, size: number | { width: number; height: number } = S1_SIZE_PX, http: HttpClient = axios): Promise<Backscatter> {
+  const dims = typeof size === 'number' ? `${size}x${size}` : `${size.width}x${size.height}`;
+  const url = `${DATA_API_BASE}/item/bbox/${bboxToString(bbox)}/${dims}.npy` +
     `?collection=${S1_COLLECTION}&item=${encodeURIComponent(sceneId)}&assets=vh&assets=vv`;
   const res = await http.get(url, { responseType: 'arraybuffer', timeout: 30000 });
   const { shape, data } = parseNpy(Buffer.from(res.data));

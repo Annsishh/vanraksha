@@ -6,6 +6,7 @@ import type { Region, RegionTile, RegionTileImages } from './regions';
 import { bboxesOverlap, type Boundary } from './legal/boundaries';
 import type { BBox } from './data_fetcher/sentinel_fetcher';
 import type { SimSessionInfo } from './sim/model';
+import type { RiskForest, RiskPartState, RiskTrigger } from './riskmap/model';
 
 // ---------------------------------------------------------------------------
 // Storage contract. RedisWatcherState implements it for real; MemoryStore is
@@ -31,6 +32,11 @@ import type { SimSessionInfo } from './sim/model';
 //   evidence (hash ref→JSON)            fingerprints of issued PDF reports
 //   sim:session:<id>                    forest-simulator session (JSON, expires after 30 days)
 //   sim:ground:<id>                     real Sentinel-2 picture the session's forest was seeded from (JPEG base64)
+//   riskmap:forests (hash id→JSON)      poaching risk map: forests officers added (officers only)
+//   riskmap:parts (hash id→JSON)        mapping status of each 10 km part
+//   riskmap:triggers (hash id→JSON) + riskmap:triggers:by_at (zset ms→id)  night-fire / radar triggers
+//                                       Redis keeps RISK_TRIGGER_KEEP_DAYS; Postgres keeps forests and triggers
+//   riskmap:blob:<key>                  30 m grids (deflated), rankings, brief results — Redis only, recomputable
 // ---------------------------------------------------------------------------
 
 export interface WatchEntry {
@@ -330,6 +336,8 @@ export interface Store {
   claimAlert(dedupKey: string, ttlSeconds: number): Promise<boolean>;
   /** True the first time a job id is claimed (idempotent consumer). */
   claimJob(jobId: string, ttlSeconds: number): Promise<boolean>;
+  /** Gives a claimed job id back, so a job that failed can be tried again (by any server). */
+  releaseJob(jobId: string): Promise<void>;
   pushAlert(alert: AlertEvent): Promise<void>;
   /** Records the channel results of a stored alert, publishes a `delivery` live event; returns the updated alert (null if it was trimmed). */
   setAlertDeliveries(id: string, deliveries: NonNullable<AlertEvent['deliveries']>): Promise<AlertEvent | null>;
@@ -360,10 +368,36 @@ export interface Store {
   /** User boundaries whose bounding box overlaps `bbox`. */
   boundariesIn(bbox: BBox): Promise<Boundary[]>;
 
+  // ── Poaching risk map (officers only; never published on the public live stream) ──
+  saveRiskForest(f: RiskForest): Promise<void>;
+  getRiskForest(id: string): Promise<RiskForest | null>;
+  /** Every forest, removed ones included (callers skip `removedAt`). */
+  listRiskForests(): Promise<RiskForest[]>;
+  saveRiskPart(p: RiskPartState): Promise<void>;
+  getRiskPart(id: string): Promise<RiskPartState | null>;
+  listRiskParts(): Promise<RiskPartState[]>;
+  deleteRiskParts(ids: string[]): Promise<void>;
+  saveRiskTrigger(t: RiskTrigger): Promise<void>;
+  getRiskTrigger(id: string): Promise<RiskTrigger | null>;
+  /** Triggers seen at or after `sinceIso` (all kept ones when omitted), newest first. */
+  listRiskTriggers(sinceIso?: string): Promise<RiskTrigger[]>;
+  /** Large derived values (grids, rankings, brief results): Redis only, never archived. */
+  getRiskBlob(key: string): Promise<string | null>;
+  setRiskBlob(key: string, value: string, ttlSeconds?: number): Promise<void>;
+  deleteRiskBlobs(keys: string[]): Promise<void>;
+
   ping(): Promise<boolean>;
 }
 
 export const HISTORY_LIMIT = 50;
+/** Risk-map triggers stay in Redis this long (Postgres keeps everything). */
+export const RISK_TRIGGER_KEEP_DAYS = 30;
+
+/** Records at or after `sinceIso` (all when omitted), newest first by `time`. */
+export function newestFirst<T>(items: T[], time: (x: T) => string, sinceIso?: string): T[] {
+  const since = sinceIso ? Date.parse(sinceIso) : -Infinity;
+  return items.filter((x) => Date.parse(time(x)) >= since).sort((a, b) => Date.parse(time(b)) - Date.parse(time(a)));
+}
 /** Simulator sessions are kept this long after their last change. */
 export const SIM_SESSION_TTL_SECONDS = 30 * 24 * 3600;
 export const ALERTS_LIMIT = 200;
@@ -410,6 +444,10 @@ export class MemoryStore implements Store {
   evidence = new Map<string, EvidenceRecord>();
   simSessions = new Map<string, SimSessionInfo>();
   simGround = new Map<string, string>();
+  riskForests = new Map<string, RiskForest>();
+  riskParts = new Map<string, RiskPartState>();
+  riskTriggers = new Map<string, RiskTrigger>();
+  riskBlobs = new Map<string, { value: string; expires: number }>();
   private listeners = new Set<(e: LiveEvent) => void>();
   constructor(private now: () => number = Date.now) {}
 
@@ -451,6 +489,30 @@ export class MemoryStore implements Store {
   async getSimSession(id: string) { const s = this.simSessions.get(id); return s ? structuredClone(s) : null; }
   async saveSimGround(id: string, jpg: string) { this.simGround.set(id, jpg); }
   async getSimGround(id: string) { return this.simGround.get(id) ?? null; }
+  async saveRiskForest(f: RiskForest) { this.riskForests.set(f.id, structuredClone(f)); }
+  async getRiskForest(id: string) { const f = this.riskForests.get(id); return f ? structuredClone(f) : null; }
+  async listRiskForests() { return [...this.riskForests.values()].map((f) => structuredClone(f)); }
+  async saveRiskPart(p: RiskPartState) { this.riskParts.set(p.id, structuredClone(p)); }
+  async getRiskPart(id: string) { const p = this.riskParts.get(id); return p ? structuredClone(p) : null; }
+  async listRiskParts() { return [...this.riskParts.values()].map((p) => structuredClone(p)); }
+  async deleteRiskParts(ids: string[]) { for (const id of ids) this.riskParts.delete(id); }
+  async saveRiskTrigger(t: RiskTrigger) {
+    this.riskTriggers.set(t.id, structuredClone(t));
+    // Same retention as Redis (Postgres keeps them)
+    const cutoff = this.now() - RISK_TRIGGER_KEEP_DAYS * 86400e3;
+    for (const [id, x] of this.riskTriggers) if (!(Date.parse(x.at) >= cutoff)) this.riskTriggers.delete(id);
+  }
+  async getRiskTrigger(id: string) { const t = this.riskTriggers.get(id); return t ? structuredClone(t) : null; }
+  async listRiskTriggers(sinceIso?: string) { return newestFirst([...this.riskTriggers.values()], (t) => t.at, sinceIso).map((t) => structuredClone(t)); }
+  async getRiskBlob(key: string) {
+    const b = this.riskBlobs.get(key);
+    if (!b || b.expires < this.now()) return null;
+    return b.value;
+  }
+  async setRiskBlob(key: string, value: string, ttlSeconds?: number) {
+    this.riskBlobs.set(key, { value, expires: ttlSeconds ? this.now() + ttlSeconds * 1000 : Infinity });
+  }
+  async deleteRiskBlobs(keys: string[]) { for (const k of keys) this.riskBlobs.delete(k); }
 
   async setAreaHistory(id: string, data: AreaRecord) {
     this.areas.set(id, data);
@@ -477,6 +539,7 @@ export class MemoryStore implements Store {
     return true;
   }
   async claimJob(id: string, ttl: number) { return this.claimAlert(`job:${id}`, ttl); }
+  async releaseJob(id: string) { this.claims.delete(`job:${id}`); }
   async pushAlert(a: AlertEvent) { this.alerts = [a, ...this.alerts].slice(0, ALERTS_LIMIT); this.emit({ type: 'alert', alert: a, at: this.stamp() }); }
   async setAlertDeliveries(id: string, deliveries: NonNullable<AlertEvent['deliveries']>) {
     this.alerts = this.alerts.map((a) => (a.id === id ? { ...a, deliveries } : a));

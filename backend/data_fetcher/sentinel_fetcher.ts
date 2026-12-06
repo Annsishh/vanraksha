@@ -195,9 +195,13 @@ export async function searchScenes(
   }));
 }
 
-function cropUrl(sceneId: string, bbox: BBox, size: number, params: string, format: 'jpg' | 'png') {
+/** A crop size: `n` for n×n pixels, or width × height. */
+export type CropSize = number | { width: number; height: number };
+const sizePath = (size: CropSize) => (typeof size === 'number' ? `${size}x${size}` : `${size.width}x${size.height}`);
+
+function cropUrl(sceneId: string, bbox: BBox, size: CropSize, params: string, format: 'jpg' | 'png') {
   return (
-    `${DATA_API_BASE}/item/bbox/${bboxToString(bbox)}/${size}x${size}.${format}` +
+    `${DATA_API_BASE}/item/bbox/${bboxToString(bbox)}/${sizePath(size)}.${format}` +
     `?collection=${COLLECTION}&item=${encodeURIComponent(sceneId)}&${params}`
   );
 }
@@ -227,8 +231,8 @@ async function fetchPng(url: string, http: HttpClient): Promise<Buffer> {
   return Buffer.from(res.data);
 }
 
-/** Six reflectance bands + SCL validity mask for a crop, all at `size`×`size`. */
-export async function fetchBands(sceneId: string, bbox: BBox, size: number, http: HttpClient = axios): Promise<BandStack> {
+/** Six reflectance bands + SCL validity mask for a crop, all at `size`×`size` (or width × height). */
+export async function fetchBands(sceneId: string, bbox: BBox, size: CropSize, http: HttpClient = axios): Promise<BandStack> {
   const bandUrl = (bands: string[]) => cropUrl(
     sceneId, bbox, size,
     bands.map((b) => `assets=${b}`).join('&') + `&rescale=${REFLECTANCE_RESCALE}&nodata=0`,

@@ -10,6 +10,7 @@ import { connectArchive, durable, syncOnStart } from './backend/db/durable_store
 import { processMonitoringJob, runJobOnce, JOB_CLAIM_TTL_SECONDS, type MonitoringJob } from './backend/pipeline';
 import {
   DeforestationProducer, DeforestationConsumer, KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, REGION_PARTITIONS, consumerLag,
+  RISK_TOPIC, RISK_TRIGGER_TOPIC,
   type TopicLag,
 } from './backend/distributed/kafka_wrapper';
 import { RedisWatcherState } from './backend/distributed/redis_wrapper';
@@ -17,12 +18,21 @@ import { RedisSharedCache, cacheStats } from './backend/distributed/shared_cache
 import { fetchBands, selectClearestScene } from './backend/data_fetcher/sentinel_fetcher';
 import { processRegionTile } from './backend/regions';
 import { getRoboflowApiKey } from './backend/ai/yolo_engine';
-import { getFireHotspots, getFirmsKey } from './backend/sources/firms';
+import { getFireDetectionsInBox, getFireHotspots, getFirmsKey } from './backend/sources/firms';
+import { getProtectedBoundaries } from './backend/sources/wdpa';
+import axios from 'axios';
+import { retryingHttp } from './backend/distributed/retry_http';
 import { getHotspots, type HotspotFeed } from './backend/sources/hotspots';
 import { buildScanDeps } from './backend/scan_deps';
 import { simRoutes } from './backend/sim/routes';
 import { fetchRealTile } from './backend/sim/real_tile';
 import { autopilotRoutes } from './backend/autopilot/routes';
+import { riskMapChat, riskMapSettings } from './backend/riskmap/settings';
+import { riskMapRoutes } from './backend/riskmap/routes';
+import { liveLayers, liveRadar, processRiskJob, type RiskJob } from './backend/riskmap/job';
+import { handleRiskTrigger, type TriggerCandidate } from './backend/riskmap/triggers';
+import { riskMapSweep } from './backend/riskmap/sweep';
+import { telegramRiskSender } from './backend/riskmap/telegram';
 import { fetchWorldCoverRasters } from './backend/autopilot/plan';
 import { autopilotSweep, searchNewImages, AUTOPILOT_CHECK_MINUTES } from './backend/autopilot/watch';
 import { transferRoutes } from './backend/field_transfer';
@@ -41,6 +51,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const SIM_ENABLED = process.env.SIM_ENABLED === 'true';
 /** Autopilot (whole-district monitoring): on unless AUTOPILOT_ENABLED=false. */
 const AUTOPILOT_ENABLED = process.env.AUTOPILOT_ENABLED !== 'false';
+/** Night watch, the poaching risk map (terrain, water, canopy, access → top 1 % each evening): on unless RISKMAP_ENABLED=false. Officers only. */
+const RISKMAP_ENABLED = process.env.RISKMAP_ENABLED !== 'false';
 
 async function startServer() {
   // Fail fast on a missing/placeholder key instead of failing every job later
@@ -116,6 +128,32 @@ async function startServer() {
   if (bot && process.env.TELEGRAM_BOT_POLL !== 'false') bot.start();
   const voice = channels.find((c) => c.name === 'voice') ?? null;
 
+  // Night watch (poaching risk map): Kafka jobs map 10 km parts one at a time; triggers are deduplicated
+  // in Redis; tonight's list and triggers go to the VanRakshak group (no separate group, decided 2026-12-06)
+  const risk = riskMapChat(process.env, !!tgCreds);
+  const riskSettings = riskMapSettings(process.env, risk.setup);
+  const riskSender = RISKMAP_ENABLED && tgCreds && risk.chatId ? telegramRiskSender({ token: tgCreds.token, chatId: risk.chatId }) : null;
+  // Big satellite crops: retried, but NOT kept in the Redis crop cache (Error Log: a 310 MB dump filled the disk)
+  const riskHttp = retryingHttp(axios);
+  const enqueueRisk = (job: RiskJob) => producer.send(job, RISK_TOPIC);
+  const publishTrigger = (c: TriggerCandidate) => producer.send(c, RISK_TRIGGER_TOPIC);
+  const riskWorker = RISKMAP_ENABLED ? new DeforestationConsumer('canopywatch-risk-workers', [RISK_TOPIC]) : null;
+  const riskNotifier = RISKMAP_ENABLED ? new DeforestationConsumer('canopywatch-risk-notifier', [RISK_TRIGGER_TOPIC]) : null;
+  if (riskWorker && riskNotifier) {
+    const layers = liveLayers(riskHttp, new RedisSharedCache(store.redis));
+    const radar = liveRadar(riskHttp);
+    // processRiskJob / handleRiskTrigger never throw (a part always ends ready or failed)
+    await riskWorker.onMessage(async (job: RiskJob) => {
+      await processRiskJob(job, { store, layers, radar, publishTrigger, topShare: riskSettings.topShare });
+    });
+    await riskNotifier.onMessage(async (c: unknown) => {
+      await handleRiskTrigger(c, { store, send: riskSender, tzOffsetMin: riskSettings.tzOffsetMin, topShare: riskSettings.topShare });
+    });
+    console.log(risk.setup === 'ok'
+      ? `[RiskMap] Night watch on: tonight's top ${riskSettings.topShare * 100}% goes to the VanRakshak Telegram group at ${riskSettings.briefTime}`
+      : "[RiskMap] Night watch on, Telegram off: set up the Telegram bot (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID). Tonight's list stays on the dashboard and phones");
+  }
+
   startScheduler({
     escalate: () => escalationSweep({ store, notify: bot ? (a, min) => bot.sendEscalation(a, min) : undefined, voice }),
     rescan: () => rescanSweep({ store, enqueue: (job) => producer.send(job) }),
@@ -131,6 +169,16 @@ async function startServer() {
       getFires: (coords) => getFireHotspots(coords),
       publish: (event) => producer.send(event, FIRE_TOPIC),
     }),
+    ...(RISKMAP_ENABLED ? {
+      riskmap: () => riskMapSweep({
+        store, settings: riskSettings, enqueue: enqueueRisk, publishTrigger, send: riskSender,
+        firms: getFirmsKey() ? async (box) => {
+          const r = await getFireDetectionsInBox(box, { days: 2 }, riskHttp);
+          if (r.errors.length) console.warn(`[RiskMap] NASA FIRMS: ${r.errors.join('; ')}`);
+          return r.enabled ? r.hotspots : null;
+        } : null,
+      }),
+    } : {}),
   });
 
   // Kafka lag is cheap but needs an admin round-trip — refresh at most every 5 s
@@ -142,6 +190,10 @@ async function startServer() {
       { groupId: 'canopywatch-region-workers', topic: REGION_TOPIC },
       { groupId: 'canopywatch-notifier', topic: EVENTS_TOPIC },
       { groupId: 'canopywatch-notifier', topic: FIRE_TOPIC },
+      ...(RISKMAP_ENABLED ? [
+        { groupId: 'canopywatch-risk-workers', topic: RISK_TOPIC },
+        { groupId: 'canopywatch-risk-notifier', topic: RISK_TRIGGER_TOPIC },
+      ] : []),
     ]).catch((err) => ({ error: (err as Error).message }));
     lagCache = { at: Date.now(), value };
     return value;
@@ -166,6 +218,10 @@ async function startServer() {
     ...(AUTOPILOT_ENABLED ? [autopilotRoutes({
       store, producer, regionTopic: REGION_TOPIC, fetchRasters: (bbox) => fetchWorldCoverRasters(bbox, http),
       searchImages: (bounds, since) => searchNewImages(bounds, since, http),
+    })] : []),
+    ...(RISKMAP_ENABLED ? [riskMapRoutes({
+      store, settings: riskSettings, enqueue: enqueueRisk,
+      protectedAt: (p) => getProtectedBoundaries({ minLng: p.lng - 0.0005, minLat: p.lat - 0.0005, maxLng: p.lng + 0.0005, maxLat: p.lat + 0.0005 }, http),
     })] : []),
     ...(SIM_ENABLED ? [simRoutes({
     store,
@@ -209,7 +265,10 @@ async function startServer() {
     }),
     health: async () => ({
       postgres: archive ? archive.stats : null,
-      kafka: { producer: producer.isConnected, scanWorker: scanWorker.isRunning, notifier: notifier.isRunning, regionWorker: regionWorker.isRunning },
+      kafka: {
+        producer: producer.isConnected, scanWorker: scanWorker.isRunning, notifier: notifier.isRunning, regionWorker: regionWorker.isRunning,
+        ...(riskWorker && riskNotifier ? { riskWorker: riskWorker.isRunning, riskNotifier: riskNotifier.isRunning } : {}),
+      },
       features: {
         roboflow: true,
         isroBhuvan: true,
@@ -217,6 +276,7 @@ async function startServer() {
         sentinel1: true,
         sim: SIM_ENABLED,
         autopilot: AUTOPILOT_ENABLED,
+        nightwatch: RISKMAP_ENABLED,
         firms: !!getFirmsKey(),
         ...Object.fromEntries(channels.map((c) => [c.name, c.enabled])),
       },

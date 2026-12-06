@@ -20,6 +20,10 @@ export interface FireHotspot {
   confidence: string;  // VIIRS: l / n / h
   frp: number | null;  // fire radiative power, MW
   distanceKm: number;
+  /** "D" day / "N" night pass (VIIRS). */
+  daynight?: string;
+  /** e.g. "N" (Suomi NPP), "N20" (NOAA-20), "N21" (NOAA-21). */
+  satellite?: string;
 }
 
 export interface FireResult {
@@ -52,7 +56,8 @@ export function parseFirmsCsv(csv: string, centre: Coords, radiusKm: number): Fi
   const header = lines[0].split(',').map((h) => h.trim());
   const col = (name: string) => header.indexOf(name);
   const iLat = col('latitude'), iLng = col('longitude'), iDate = col('acq_date'),
-    iTime = col('acq_time'), iConf = col('confidence'), iFrp = col('frp');
+    iTime = col('acq_time'), iConf = col('confidence'), iFrp = col('frp'),
+    iDn = col('daynight'), iSat = col('satellite');
   if (iLat < 0 || iLng < 0) {
     // FIRMS returns a plain-text error (e.g. "Invalid MAP_KEY.") with HTTP 200
     throw new Error(`FIRMS: ${lines[0].slice(0, 120)}`);
@@ -69,6 +74,8 @@ export function parseFirmsCsv(csv: string, centre: Coords, radiusKm: number): Fi
       date: f[iDate] ?? '', time: f[iTime] ?? '',
       confidence: f[iConf] ?? '',
       frp: iFrp >= 0 && f[iFrp] !== '' ? Number(f[iFrp]) : null,
+      ...(iDn >= 0 && f[iDn] ? { daynight: f[iDn].trim() } : {}),
+      ...(iSat >= 0 && f[iSat] ? { satellite: f[iSat].trim() } : {}),
     });
   }
   return out.sort((a, b) => a.distanceKm - b.distanceKm);
@@ -95,4 +102,37 @@ export async function getFireHotspots(
     const res = await http.get(`${FIRMS_BASE}/${key}/${FIRMS_SOURCE}/${area}/${days}`, { timeout: 30000, responseType: 'text' });
     return { enabled: true, days, radiusKm, hotspots: parseFirmsCsv(String(res.data), coords, radiusKm), source };
   });
+}
+
+/** The three VIIRS satellites: each crosses India at night around 01:30 local time, about 50 min apart. */
+export const VIIRS_SOURCES = ['VIIRS_SNPP_NRT', 'VIIRS_NOAA20_NRT', 'VIIRS_NOAA21_NRT'] as const;
+
+/**
+ * Every VIIRS detection inside a box over the last `days` (1–10), from all
+ * three satellites. Same CSV as getFireHotspots; `distanceKm` is from the
+ * box's centre. A satellite whose feed fails is skipped (logged), so one
+ * outage doesn't hide the other two.
+ */
+export async function getFireDetectionsInBox(
+  box: { minLng: number; minLat: number; maxLng: number; maxLat: number },
+  opts: { days?: number; apiKey?: string | null; sources?: readonly string[] } = {},
+  http: HttpClient = axios,
+): Promise<{ enabled: boolean; hotspots: FireHotspot[]; errors: string[] }> {
+  const key = opts.apiKey === undefined ? getFirmsKey() : opts.apiKey;
+  if (!key) return { enabled: false, hotspots: [], errors: [] };
+  const days = Math.min(Math.max(opts.days ?? 2, 1), 10);
+  const centre = { lat: (box.minLat + box.maxLat) / 2, lng: (box.minLng + box.maxLng) / 2 };
+  const area = [box.minLng, box.minLat, box.maxLng, box.maxLat].map((v) => v.toFixed(4)).join(',');
+  const errors: string[] = [];
+  const lists = await Promise.all((opts.sources ?? VIIRS_SOURCES).map(async (source) => {
+    try {
+      const res = await http.get(`${FIRMS_BASE}/${key}/${source}/${area}/${days}`, { timeout: 30000, responseType: 'text' });
+      return parseFirmsCsv(String(res.data), centre, Number.POSITIVE_INFINITY)
+        .filter((h) => h.lat >= box.minLat && h.lat <= box.maxLat && h.lng >= box.minLng && h.lng <= box.maxLng);
+    } catch (err) {
+      errors.push(`${source}: ${(err as Error).message.slice(0, 120)}`);
+      return [];
+    }
+  }));
+  return { enabled: true, hotspots: lists.flat(), errors };
 }

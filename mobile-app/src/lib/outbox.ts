@@ -58,9 +58,69 @@ export function classifyStatus(status: number, error = `HTTP ${status}`): SendRe
   return { ok: false, retry: false, error }; // 400 bad input, 404 alert gone
 }
 
-export interface FlushResult { sent: PendingCheck[]; dropped: PendingCheck[]; remaining: PendingCheck[] }
+/** What one flush did. `remaining` is the queue as it stands afterwards. */
+export interface QueueFlush<T> { sent: T[]; dropped: T[]; remaining: T[] }
+export type FlushResult = QueueFlush<PendingCheck>;
 
-const running = new WeakMap<KV, Promise<FlushResult>>();
+/** Anything waiting in a phone outbox. */
+export interface Queued { attempts: number; lastError?: string }
+
+export interface QueueKeys<T> {
+  /** Where the queue is kept. */
+  key: string;
+  /** Where items the server refused for good are kept for review (last 20). */
+  failedKey: string;
+  idOf: (item: T) => string;
+}
+
+/** One run per store and queue: the "online" event and a reconnect often fire together. */
+const running = new WeakMap<KV, Map<string, Promise<QueueFlush<any>>>>();
+
+/**
+ * Sends a queue in order. Stops at the first retryable failure (no signal,
+ * server down, not signed in) so later items keep their order. Concurrent
+ * calls share one run. When a caller's await returns, the run is over, so
+ * calling again starts a new one (that run sees items queued meanwhile).
+ */
+export function flushQueue<T extends Queued>(kv: KV, keys: QueueKeys<T>, send: (item: T) => Promise<SendResult>): Promise<QueueFlush<T>> {
+  let runs = running.get(kv);
+  if (!runs) { runs = new Map(); running.set(kv, runs); }
+  const current = runs.get(keys.key);
+  if (current) return current as Promise<QueueFlush<T>>;
+  const mine = runs;
+  let run: Promise<QueueFlush<T>> | undefined;
+  run = (async (): Promise<QueueFlush<T>> => {
+    try {
+      const queue = (await kv.get<T[]>(keys.key)) ?? [];
+      const sent: T[] = [], dropped: T[] = [];
+      let i = 0;
+      for (; i < queue.length; i++) {
+        const c = queue[i];
+        let r: SendResult;
+        try { r = await send(c); } catch (e) {
+          // fetch() throws "Failed to fetch" / "NetworkError…" / a timeout when there is no connection
+          const msg = (e as Error).message || '';
+          r = { ok: false, retry: true, error: !msg || /fetch|network|abort|timeout/i.test(msg) ? 'no connection' : msg };
+        }
+        if (r.ok === true) { sent.push(c); continue; }
+        if (!r.retry) { dropped.push({ ...c, lastError: r.error }); continue; }
+        queue[i] = { ...c, attempts: c.attempts + 1, lastError: r.error };
+        break;
+      }
+      // Re-read: an item may have been queued while we were sending
+      const done = new Set([...sent, ...dropped].map(keys.idOf));
+      const updated = new Map(queue.map((c) => [keys.idOf(c), c]));
+      const remaining = ((await kv.get<T[]>(keys.key)) ?? []).filter((c) => !done.has(keys.idOf(c))).map((c) => updated.get(keys.idOf(c)) ?? c);
+      await kv.set(keys.key, remaining);
+      if (dropped.length) await kv.set(keys.failedKey, [...((await kv.get<T[]>(keys.failedKey)) ?? []), ...dropped].slice(-20));
+      return { sent, dropped, remaining };
+    } finally {
+      if (mine.get(keys.key) === run) mine.delete(keys.key);
+    }
+  })();
+  mine.set(keys.key, run);
+  return run;
+}
 
 /**
  * Sends queued checks in order. Stops at the first retryable failure (no
@@ -68,33 +128,5 @@ const running = new WeakMap<KV, Promise<FlushResult>>();
  * Concurrent calls share one run (the "online" event and a reconnect often fire together).
  */
 export function flushOutbox(kv: KV, send: (c: PendingCheck) => Promise<SendResult>): Promise<FlushResult> {
-  const current = running.get(kv);
-  if (current) return current;
-  const run = (async (): Promise<FlushResult> => {
-    const queue = await pendingChecks(kv);
-    const sent: PendingCheck[] = [], dropped: PendingCheck[] = [];
-    let i = 0;
-    for (; i < queue.length; i++) {
-      const c = queue[i];
-      let r: SendResult;
-      try { r = await send(c); } catch (e) {
-        // fetch() throws "Failed to fetch" / "NetworkError…" / a timeout when there is no connection
-        const msg = (e as Error).message || '';
-        r = { ok: false, retry: true, error: !msg || /fetch|network|abort|timeout/i.test(msg) ? 'no connection' : msg };
-      }
-      if (r.ok === true) { sent.push(c); continue; }
-      if (!r.retry) { dropped.push({ ...c, lastError: r.error }); continue; }
-      queue[i] = { ...c, attempts: c.attempts + 1, lastError: r.error };
-      break;
-    }
-    // Re-read: a check may have been queued while we were sending
-    const done = new Set([...sent, ...dropped].map((c) => c.clientId));
-    const updated = new Map(queue.map((c) => [c.clientId, c]));
-    const remaining = (await pendingChecks(kv)).filter((c) => !done.has(c.clientId)).map((c) => updated.get(c.clientId) ?? c);
-    await kv.set(KEY, remaining);
-    if (dropped.length) await kv.set(FAILED_KEY, [...(await failedChecks(kv)), ...dropped].slice(-20));
-    return { sent, dropped, remaining };
-  })();
-  running.set(kv, run);
-  return run.finally(() => running.delete(kv));
+  return flushQueue<PendingCheck>(kv, { key: KEY, failedKey: FAILED_KEY, idOf: (c) => c.clientId }, send);
 }

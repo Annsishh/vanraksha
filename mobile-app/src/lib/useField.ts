@@ -325,6 +325,8 @@ export function useField(started: boolean) {
   }, [kv, refresh, connected]);
 
   return {
+    /** The phone's offline store (Night watch keeps its saved list in it). */
+    kv,
     ready: !!kv, persistent, alerts, pending, failed, lastSync, syncError, seen, banner, savedImages,
     connected, online, relays, relayFailed, via, demoCorrupt, signing,
     refresh, flush, submitCheck, getImages, markSeen, receivePacket, signPacket, openFromLink,

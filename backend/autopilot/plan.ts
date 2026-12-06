@@ -168,16 +168,16 @@ export function tileForestMask(tile: BBox, rasters: CoverRaster[], n = FOREST_MA
   return mask;
 }
 
-/** Image requests (≤ 1024 px, ~100 m pixels) covering the part of `area` inside `item`. */
-export function coverCrops(item: BBox, area: BBox): { bbox: BBox; width: number; height: number }[] {
+/** Image requests (≤ 1024 px, ~100 m pixels unless `pxKm` says otherwise) covering the part of `area` inside `item`. */
+export function coverCrops(item: BBox, area: BBox, pxKm = COVER_PX_KM): { bbox: BBox; width: number; height: number }[] {
   const b: BBox = {
     minLng: Math.max(item.minLng, area.minLng), maxLng: Math.min(item.maxLng, area.maxLng),
     minLat: Math.max(item.minLat, area.minLat), maxLat: Math.min(item.maxLat, area.maxLat),
   };
   if (b.minLng >= b.maxLng || b.minLat >= b.maxLat) return [];
   const midLat = (b.minLat + b.maxLat) / 2;
-  const wPx = Math.max(1, Math.ceil(((b.maxLng - b.minLng) * kmPerDegLng(midLat)) / COVER_PX_KM));
-  const hPx = Math.max(1, Math.ceil(((b.maxLat - b.minLat) * 111.0) / COVER_PX_KM));
+  const wPx = Math.max(1, Math.ceil(((b.maxLng - b.minLng) * kmPerDegLng(midLat)) / pxKm));
+  const hPx = Math.max(1, Math.ceil(((b.maxLat - b.minLat) * 111.0) / pxKm));
   const nx = Math.ceil(wPx / MAX_CROP_PX), ny = Math.ceil(hPx / MAX_CROP_PX);
   const out: { bbox: BBox; width: number; height: number }[] = [];
   const dLng = (b.maxLng - b.minLng) / nx, dLat = (b.maxLat - b.minLat) / ny;
@@ -192,8 +192,8 @@ export function coverCrops(item: BBox, area: BBox): { bbox: BBox; width: number;
   return out;
 }
 
-/** ESA WorldCover (newest version) for an area, as coarse rasters — one STAC search plus a few image requests. */
-export async function fetchWorldCoverRasters(area: BBox, http: HttpClient = axios): Promise<CoverRaster[]> {
+/** ESA WorldCover (newest version) for an area, as coarse rasters — one STAC search plus a few image requests. `pxKm`: pixel size (~100 m by default). */
+export async function fetchWorldCoverRasters(area: BBox, http: HttpClient = axios, pxKm = COVER_PX_KM): Promise<CoverRaster[]> {
   const res = await http.post(STAC_SEARCH_URL, {
     collections: ['esa-worldcover'],
     bbox: [area.minLng, area.minLat, area.maxLng, area.maxLat],
@@ -211,7 +211,7 @@ export async function fetchWorldCoverRasters(area: BBox, http: HttpClient = axio
     seen.add(key);
     items.push({ id: f.id, bbox: { minLng, minLat, maxLng, maxLat }, year: String(f.properties?.start_datetime ?? f.properties?.datetime ?? '').slice(0, 4) });
   }
-  const jobs = items.flatMap((it) => coverCrops(it.bbox, area).map((c) => ({ it, c })));
+  const jobs = items.flatMap((it) => coverCrops(it.bbox, area, pxKm).map((c) => ({ it, c })));
   return Promise.all(jobs.map(async ({ it, c }) => {
     const url = `${DATA_API_BASE}/item/bbox/${bboxToString(c.bbox)}/${c.width}x${c.height}.png?collection=esa-worldcover` +
       `&item=${encodeURIComponent(it.id)}&assets=map&resampling=nearest&nodata=0`;

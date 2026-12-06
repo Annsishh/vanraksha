@@ -245,6 +245,10 @@ describe('field-check outbox', () => {
     expect(r1).toBe(r2);
     expect(send).toHaveBeenCalledTimes(1);
     expect((await pendingChecks(kv)).map((c) => c.alertId)).toEqual(['late']);
+    // As soon as the shared run is over, a new flush starts (it must not hand back the finished run)
+    const r3 = await flushOutbox(kv, send);
+    expect(r3.sent.map((c) => c.alertId)).toEqual(['late']);
+    expect(await pendingChecks(kv)).toEqual([]);
   });
 });
 

@@ -53,6 +53,9 @@ export const api = {
   login: (pin: string) => request<Session & { open?: boolean }>('/api/auth/login', post({ pin })),
   /** Registers this phone's public signing key (officer sign-in needed). */
   registerDevice: (body: { id: string; publicKey: JsonWebKey; label: string }) => request<{ device: { id: string } }>('/api/field/devices', post(body)),
+  /** Night watch: hot squares, tonight's list, recent signs and flights (officer sign-in needed). Unchecked: see isSummary. */
+  /** Night watch: tonight's spots (officer sign-in needed). Unchecked: an older server answers with the web page (see isRiskSummary). */
+  riskmap: () => request<unknown>('/api/riskmap?spots=100&outlines=0', {}, 20000),
 };
 
 /** Sends one queued field check; the outbox decides whether to retry from the result. */
@@ -82,3 +85,4 @@ export async function sendRelay(item: RelayItem, uploadedBy: string): Promise<Re
   if (res.status === 404 && !json) return { ok: false, retry: true, error: 'This server does not accept relayed checks yet — it will be retried' };
   return classifyRelayStatus(res.status, error);
 }
+

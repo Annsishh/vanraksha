@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BellRing, CloudOff, Leaf, QrCode, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
+import { Bell, BellRing, CloudOff, Leaf, Moon, QrCode, RefreshCw, ShieldCheck, Wifi, X } from 'lucide-react';
 import { useField } from './lib/useField';
 import { useGeolocation, useHeading } from './lib/device';
 import { api, getSession, setSession } from './lib/api';
@@ -9,12 +9,17 @@ import { AlertList } from './components/AlertList';
 import { AlertDetail } from './components/AlertDetail';
 import { OfficerSheet, SignInSheet } from './components/SignInSheet';
 import { QrReceive } from './components/QrReceive';
+import { NightWatch } from './components/NightWatch';
+import { useNightWatch } from './lib/useNightWatch';
 import { QR_TRANSFER } from './lib/features';
 import { unpackAlert } from '../../backend/alert_link';
 import { ForestBackdrop } from '../../src/components/ForestBackdrop';
 
 const STARTED_KEY = 'canopywatch.field.started';
 const AUTH_MODE_KEY = 'canopywatch.field.authMode';
+/** Which list is showing: the alerts, or Night watch. */
+const VIEW_KEY = 'canopywatch.field.view';
+type View = 'alerts' | 'night';
 
 /** The alert packed into an SMS link: #a=<base64url>. */
 const linkedAlert = () => {
@@ -40,6 +45,10 @@ export default function App() {
   const [notice, setNotice] = useState<{ ok: boolean; message: string; alertId?: string } | null>(null);
   const { fix, error: gpsError } = useGeolocation(started);
   const heading = useHeading(started);
+  const [view, setViewState] = useState<View>(() => { try { return sessionStorage.getItem(VIEW_KEY) === 'night' ? 'night' : 'alerts'; } catch { return 'alerts'; } });
+  const setView = (v: View) => { setViewState(v); try { sessionStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ } };
+  const night = useNightWatch(field.kv, field.online, started && view === 'night' && !openId);
+
 
   // SMS link (#a=…): add the alert from the link and open it — works with mobile data off
   useEffect(() => {
@@ -120,7 +129,7 @@ export default function App() {
             {auth.open ? 'Open' : auth.signedIn ? 'Officer' : 'Sign in'}
           </button>
         )}
-        <button className="p-2 -mr-2 text-white/50 active:text-white" onClick={() => { void field.refresh(); void field.flush(); }} aria-label="Sync now">
+        <button className="p-2 -mr-2 text-white/50 active:text-white" onClick={() => { void field.refresh(); void field.flush(); if (view === 'night') void night.refresh(); }} aria-label="Sync now">
           <RefreshCw size={16} />
         </button>
       </header>
@@ -164,7 +173,21 @@ export default function App() {
               needSignIn={!!auth && !auth.signedIn} onSignIn={() => setSignIn(true)} />
           : openId && field.ready
             ? <div className="card p-4 text-sm text-white/60">This alert is not on this phone. <button className="text-emerald-300 underline" onClick={back}>Back to list</button></div>
-            : <AlertList field={field} fix={fix} onOpen={open} />}
+            : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="Choose a list">
+                  {([['alerts', 'Alerts', Bell], ['night', 'Night watch', Moon]] as const).map(([v, label, Icon]) => (
+                    <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}
+                      className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-sm font-semibold ${view === v ? 'border-emerald-400/50 bg-emerald-500/15 text-white' : 'border-white/10 bg-[#0c110d]/85 text-white/60'}`}>
+                      <Icon size={15} className={view === v ? 'text-emerald-300' : ''} />{label}
+                    </button>
+                  ))}
+                </div>
+                {view === 'night'
+                  ? <NightWatch night={night} fix={fix} gpsError={gpsError} needSignIn={!!auth && !auth.signedIn} onSignIn={() => setSignIn(true)} />
+                  : <AlertList field={field} fix={fix} onOpen={open} />}
+              </div>
+            )}
       </main>
 
       <footer className="px-4 pb-4 pt-2 text-[11px] text-white/35 text-center">
@@ -179,8 +202,8 @@ export default function App() {
           onDone={(env, intact) => { setReceiving(false); void field.receivePacket(env, intact).then(setNotice); }} />
       )}
 
-      {signIn && <SignInSheet onClose={() => setSignIn(false)} onDone={() => { setSignIn(false); void loadAuth(); void field.flush(); }} />}
-      {account && <OfficerSheet onClose={() => setAccount(false)} onSignOut={() => { setSession(null); setAccount(false); void loadAuth(); }} />}
+      {signIn && <SignInSheet onClose={() => setSignIn(false)} onDone={() => { setSignIn(false); void loadAuth(); void field.flush(); void night.refresh(); }} />}
+      {account && <OfficerSheet onClose={() => setAccount(false)} onSignOut={() => { setSession(null); void night.forget(); setAccount(false); void loadAuth(); }} />}
     </div>
   );
 }

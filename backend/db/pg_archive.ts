@@ -3,6 +3,8 @@ import type { AreaRecord } from '../pipeline';
 import type { Region } from '../regions';
 import type { Boundary } from '../legal/boundaries';
 import type { PoolLike } from './migrate';
+import type { RiskForest, RiskTrigger } from '../riskmap/model';
+import { RISK_TRIGGER_KEEP_DAYS } from '../store';
 
 // ---------------------------------------------------------------------------
 // The durable copy of the important data. Writes are queued and run one at a
@@ -38,6 +40,9 @@ export interface ArchiveSnapshot {
   boundaries: Boundary[];
   devices: FieldDevice[];
   rejections: TransferRejection[];
+  /** Poaching risk map: forests still in use, and triggers from the last RISK_TRIGGER_KEEP_DAYS (what Redis keeps). */
+  riskForests: RiskForest[];
+  riskTriggers: RiskTrigger[];
 }
 
 export class PgArchive {
@@ -160,6 +165,20 @@ export class PgArchive {
       [r.transferId, ts(r.at) ?? this.now().toISOString(), r.alertId ?? null, r.reason, toJson(r)],
     );
   }
+  upsertRiskForest(f: RiskForest) {
+    return this.q(
+      `INSERT INTO risk_forests (id, name, created_at, removed_at, data) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (id) DO UPDATE SET name=$2, created_at=$3, removed_at=$4, data=$5`,
+      [f.id, f.name, ts(f.createdAt) ?? this.now().toISOString(), ts(f.removedAt), toJson(f)],
+    );
+  }
+  upsertRiskTrigger(t: RiskTrigger) {
+    return this.q(
+      `INSERT INTO risk_triggers (id, forest_id, kind, at, data) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (id) DO UPDATE SET forest_id=$2, kind=$3, at=$4, data=$5`,
+      [t.id, t.forestId, t.kind, ts(t.at) ?? this.now().toISOString(), toJson(t)],
+    );
+  }
   addMetric(m: ScanMetric) {
     return this.q(
       `INSERT INTO scan_metrics (aoi_id, at, status, ms, data) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (aoi_id, at) DO NOTHING`,
@@ -169,7 +188,7 @@ export class PgArchive {
 
   // ── reads (restore and status) ──────────────────────────────────────────
   async counts(): Promise<Record<string, number>> {
-    const tables = ['watches', 'area_records', 'scans', 'alerts', 'verifications', 'acks', 'escalations', 'reports', 'users', 'evidence', 'regions', 'boundaries', 'devices', 'transfer_rejections', 'scan_metrics', 'latest_areas'];
+    const tables = ['watches', 'area_records', 'scans', 'alerts', 'verifications', 'acks', 'escalations', 'reports', 'users', 'evidence', 'regions', 'boundaries', 'devices', 'transfer_rejections', 'scan_metrics', 'latest_areas', 'risk_forests', 'risk_triggers'];
     const out: Record<string, number> = {};
     for (const t of tables) out[t] = Number((await this.pool.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n);
     return out;
@@ -180,6 +199,7 @@ export class PgArchive {
     const rows = async (sql: string, params: unknown[] = []) => (await this.pool.query(sql, params)).rows;
     const data = <T>(r: { data: T }[]) => r.map((x) => x.data);
     const watches = data<WatchEntry>(await rows('SELECT data FROM watches WHERE removed_at IS NULL ORDER BY created_at'));
+    const keepSince = new Date(this.now().getTime() - RISK_TRIGGER_KEEP_DAYS * 86400e3).toISOString();
     const ids = watches.map((w) => w.aoi_id);
     return {
       watches,
@@ -202,6 +222,8 @@ export class PgArchive {
       boundaries: data<Boundary>(await rows("SELECT data FROM boundaries WHERE source = 'user'")),
       devices: data<FieldDevice>(await rows('SELECT data FROM devices ORDER BY registered_at')),
       rejections: data<TransferRejection>(await rows('SELECT data FROM (SELECT data, at FROM transfer_rejections ORDER BY at DESC LIMIT 100) t ORDER BY at ASC')),
+      riskForests: data<RiskForest>(await rows('SELECT data FROM risk_forests WHERE removed_at IS NULL ORDER BY created_at')),
+      riskTriggers: data<RiskTrigger>(await rows('SELECT data FROM risk_triggers WHERE at >= $1 ORDER BY at', [keepSince])),
     };
   }
 }

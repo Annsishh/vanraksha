@@ -12,10 +12,26 @@ import type { RangerSummary, QueueItem } from '../../backend/ranger';
 import type { MyReport, TimelineStep } from '../../backend/citizen';
 import type { EvidenceRecord, AlertAck } from '../../backend/store';
 import type { EvidenceStatus } from '../../backend/evidence';
+import type { RiskForest, RiskSpot, RiskSummary, RiskTrigger } from '../../backend/riskmap/model';
 import { authHeader } from './auth';
 import { citizenHeader, type CitizenSession } from './citizen';
 
 export type { RangerSummary, QueueItem, MyReport, TimelineStep, EvidenceRecord, AlertAck, EvidenceStatus };
+export type { RiskForest, RiskSpot, RiskSummary, RiskTrigger };
+
+/** A national park or sanctuary at a point (Night watch: add a forest by clicking it). */
+export interface ProtectedAreaChoice { id: string; name: string; detail: string | null; widthKm: number; heightKm: number; parts: number | null; tooBig: boolean; error: string | null }
+
+/** Fetches an officer-only file (it needs the token, so it can't be a plain link). */
+async function officerFile(path: string, fallbackName: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(path, { headers: authHeader() });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.error ?? `${res.status} ${res.statusText}`);
+  }
+  const name = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? fallbackName;
+  return { blob: await res.blob(), filename: name };
+}
 
 export interface CitizenProfile {
   user: { id: string; name: string; login: string; createdAt: string };
@@ -175,6 +191,22 @@ export const api = {
   autopilotRuns: () => request<{ region: Region; progress: RegionProgress; fullScans: number }[]>('/api/autopilot'),
   autopilotStatus: (id: string) => request<AutopilotStatus>(`/api/autopilot/${encodeURIComponent(id)}`),
   ackAlert: (id: string, by?: string) => request<AlertAck>(`/api/alerts/${id}/ack`, json({ by })),
+
+  // Night watch: the poaching risk map (officers only)
+  riskmap: () => request<RiskSummary>('/api/riskmap'),
+  protectedAt: (lat: number, lng: number) => request<{ areas: ProtectedAreaChoice[] }>(`/api/riskmap/protected?lat=${lat}&lng=${lng}`),
+  addForestBox: (bounds: { south: number; west: number; north: number; east: number }, name?: string, by?: string) =>
+    request<{ forest: RiskForest }>('/api/riskmap/forests', json({ bounds, name, by })),
+  addForestPark: (area: { id: string; lat: number; lng: number }, name?: string, by?: string) =>
+    request<{ forest: RiskForest }>('/api/riskmap/forests', json({ protectedArea: area, name, by })),
+  /** The saved demo park (created once; a second call returns the saved one). */
+  demoPark: () => request<{ forest: RiskForest; existing?: boolean }>('/api/riskmap/demo', json({})),
+  remapForest: (id: string) => request<{ queued: number }>(`/api/riskmap/forests/${encodeURIComponent(id)}/remap`, json({})),
+  removeForest: (id: string, by?: string) =>
+    request<{ removed: string }>(`/api/riskmap/forests/${encodeURIComponent(id)}${by ? `?by=${encodeURIComponent(by)}` : ''}`, { method: 'DELETE' }),
+  /** A part's heat map (PNG) as a blob URL for the map; revoke it when done. */
+  riskHeatmap: async (partId: string) => URL.createObjectURL((await officerFile(`/api/riskmap/parts/${encodeURIComponent(partId)}/heatmap.png`, 'heatmap.png')).blob),
+  spotsCsv: (forestId: string) => officerFile(`/api/riskmap/forests/${encodeURIComponent(forestId)}/spots.csv`, 'night-watch-spots.csv'),
 };
 
 /** Addresses a phone can reach this server on (PUBLIC_URL first, then Wi-Fi). */

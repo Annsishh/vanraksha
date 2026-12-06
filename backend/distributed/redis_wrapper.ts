@@ -10,7 +10,18 @@ import {
   type AlertEvent, type CitizenReport, type ScanSummary, type Store, type WatchEntry,
   type LiveEvent, type ScanMetric, type Verification, type TransferRejection, type FieldDevice,
   type AlertAck, type AlertEscalation, type CitizenUser, type EvidenceRecord,
+  RISK_TRIGGER_KEEP_DAYS,
 } from '../store';
+import type { RiskForest, RiskPartState, RiskTrigger } from '../riskmap/model';
+
+/** Poaching risk map: forests and part states (hash of JSON by id), triggers (hash + time index), derived blobs. */
+const RISK = {
+  forests: 'riskmap:forests',
+  parts: 'riskmap:parts',
+  triggers: 'riskmap:triggers',
+  triggersByAt: 'riskmap:triggers:by_at',
+  blob: (key: string) => `riskmap:blob:${key}`,
+} as const;
 
 /** Pub/sub channel that fans live events out to every API server (each relays them to its browsers). */
 export const LIVE_CHANNEL = 'canopywatch:live';
@@ -176,6 +187,46 @@ export class RedisWatcherState implements Store {
     try { return (await this.client.ping()) === 'PONG'; } catch { return false; }
   }
 
+  // ── Poaching risk map (officers only; deliberately never published on the live stream) ──
+  private async hashGet<T>(key: string, id: string): Promise<T | null> {
+    const raw = await this.client.hget(key, id);
+    return raw ? JSON.parse(raw) : null;
+  }
+  private async hashAll<T>(key: string): Promise<T[]> {
+    return Object.values(await this.client.hgetall(key)).map((raw) => JSON.parse(raw));
+  }
+
+  async saveRiskForest(f: RiskForest): Promise<void> { await this.client.hset(RISK.forests, f.id, JSON.stringify(f)); }
+  async getRiskForest(id: string): Promise<RiskForest | null> { return this.hashGet<RiskForest>(RISK.forests, id); }
+  async listRiskForests(): Promise<RiskForest[]> { return this.hashAll<RiskForest>(RISK.forests); }
+  async saveRiskPart(p: RiskPartState): Promise<void> { await this.client.hset(RISK.parts, p.id, JSON.stringify(p)); }
+  async getRiskPart(id: string): Promise<RiskPartState | null> { return this.hashGet<RiskPartState>(RISK.parts, id); }
+  async listRiskParts(): Promise<RiskPartState[]> { return this.hashAll<RiskPartState>(RISK.parts); }
+  async deleteRiskParts(ids: string[]): Promise<void> { if (ids.length) await this.client.hdel(RISK.parts, ...ids); }
+
+  async saveRiskTrigger(t: RiskTrigger): Promise<void> {
+    const at = Date.parse(t.at);
+    const cutoff = Date.now() - RISK_TRIGGER_KEEP_DAYS * 86400e3;
+    const old = await this.client.zrangebyscore(RISK.triggersByAt, '-inf', `(${cutoff}`);
+    const m = this.client.multi().hset(RISK.triggers, t.id, JSON.stringify(t)).zadd(RISK.triggersByAt, Number.isFinite(at) ? at : Date.now(), t.id);
+    if (old.length) m.hdel(RISK.triggers, ...old).zrem(RISK.triggersByAt, ...old);
+    await m.exec();
+  }
+  async getRiskTrigger(id: string): Promise<RiskTrigger | null> { return this.hashGet<RiskTrigger>(RISK.triggers, id); }
+  async listRiskTriggers(sinceIso?: string): Promise<RiskTrigger[]> {
+    const since = sinceIso ? Date.parse(sinceIso) : NaN;
+    const ids = await this.client.zrevrangebyscore(RISK.triggersByAt, '+inf', Number.isFinite(since) ? since : '-inf');
+    if (!ids.length) return [];
+    return (await this.client.hmget(RISK.triggers, ...ids)).filter((r): r is string => !!r).map((r) => JSON.parse(r));
+  }
+
+  async getRiskBlob(key: string): Promise<string | null> { return this.client.get(RISK.blob(key)); }
+  async setRiskBlob(key: string, value: string, ttlSeconds?: number): Promise<void> {
+    if (ttlSeconds) await this.client.set(RISK.blob(key), value, 'EX', Math.max(1, Math.round(ttlSeconds)));
+    else await this.client.set(RISK.blob(key), value);
+  }
+  async deleteRiskBlobs(keys: string[]): Promise<void> { if (keys.length) await this.client.del(...keys.map(RISK.blob)); }
+
   async getAreaHistory(aoi_id: string): Promise<AreaRecord | null> {
     const data = await this.client.get(`area:${aoi_id}`);
     return data ? JSON.parse(data) : null;
@@ -250,6 +301,10 @@ export class RedisWatcherState implements Store {
 
   async claimJob(jobId: string, ttlSeconds: number): Promise<boolean> {
     return (await this.client.set(`job:claim:${jobId}`, '1', 'EX', ttlSeconds, 'NX')) === 'OK';
+  }
+
+  async releaseJob(jobId: string): Promise<void> {
+    await this.client.del(`job:claim:${jobId}`);
   }
 
   async pushAlert(alert: AlertEvent): Promise<void> {

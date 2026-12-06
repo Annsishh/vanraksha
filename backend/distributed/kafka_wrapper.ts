@@ -17,7 +17,11 @@ export const EVENTS_TOPIC = topicName('deforestation-events');
 export const FIRE_TOPIC = topicName('fire-events');
 /** Region scan tiles: API → region workers (fan-out, several partitions so tiles run in parallel). */
 export const REGION_TOPIC = topicName('region-tile-jobs');
-export const ALL_TOPICS = [KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC];
+/** Night watch (poaching risk map): one part's map or radar check per message, worked one at a time. */
+export const RISK_TOPIC = topicName('risk-map-jobs');
+/** Night watch triggers (night heat / radar change near a top-1 % cell), deduplicated in Redis by the consumer. */
+export const RISK_TRIGGER_TOPIC = topicName('risk-triggers');
+export const ALL_TOPICS = [KAFKA_TOPIC, EVENTS_TOPIC, FIRE_TOPIC, REGION_TOPIC, RISK_TOPIC, RISK_TRIGGER_TOPIC];
 /** Partitions per topic. Tiles are keyed by tile id, so they spread over all partitions. */
 export const REGION_PARTITIONS = Number(process.env.REGION_PARTITIONS) || 4;
 const partitionsFor = (topic: string) => (topic === REGION_TOPIC ? REGION_PARTITIONS : 1);

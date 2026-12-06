@@ -11,6 +11,8 @@ import type { Coords } from './data_fetcher/sentinel_fetcher';
 
 export const RESCAN_INTERVAL_HOURS = Number(process.env.RESCAN_INTERVAL_HOURS) || 24;
 export const FIRE_CHECK_MINUTES = Number(process.env.FIRE_CHECK_MINUTES) || 60;
+/** How often Night watch (the poaching risk map) checks: parts to map, night heat, radar, tonight's list. */
+export const RISKMAP_CHECK_MINUTES = 10;
 
 /** A queued/processing scan older than this is assumed lost (worker crash, dropped message) and requeued. */
 export const STALE_JOB_MINUTES = 45;
@@ -135,6 +137,8 @@ export function startScheduler(opts: {
   /** Autopilot ON: new-image check for watched districts. */
   autopilot?: () => Promise<unknown>;
   autopilotIntervalMinutes?: number;
+  /** Night watch: queue parts to map, night heat (hourly), radar (6-hourly), Telegram retries, tonight's list after 18:00. */
+  riskmap?: () => Promise<unknown>;
 }): () => void {
   // Check for due rescans every 15 min (cheap), so a 24 h interval is honoured within 15 min
   const rescanTick = Math.min((opts.rescanIntervalHours ?? RESCAN_INTERVAL_HOURS) * 3600e3, 15 * 60e3);
@@ -144,6 +148,7 @@ export function startScheduler(opts: {
   const b = setInterval(run('fire', opts.fires), (opts.fireIntervalMinutes ?? FIRE_CHECK_MINUTES) * 60e3);
   const c = opts.escalate ? setInterval(run('escalation', opts.escalate), 60e3) : null;
   const d = opts.autopilot ? setInterval(run('autopilot', opts.autopilot), (opts.autopilotIntervalMinutes ?? 60) * 60e3) : null;
+  const e = opts.riskmap ? setInterval(run('night watch', opts.riskmap), RISKMAP_CHECK_MINUTES * 60e3) : null;
   console.log(`[Scheduler] Rescans every ${opts.rescanIntervalHours ?? RESCAN_INTERVAL_HOURS} h, fire checks every ${opts.fireIntervalMinutes ?? FIRE_CHECK_MINUTES} min${c ? ', escalation checks every minute' : ''}`);
-  return () => { clearInterval(a); clearInterval(b); if (c) clearInterval(c); if (d) clearInterval(d); };
+  return () => { clearInterval(a); clearInterval(b); if (c) clearInterval(c); if (d) clearInterval(d); if (e) clearInterval(e); };
 }

@@ -1,5 +1,5 @@
-export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'ranger' | 'system' | 'boundaries' | 'report' | 'me' | 'autopilot';
-export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'ranger', 'system', 'boundaries', 'report', 'me', 'autopilot'];
+export type Tab = 'scan' | 'region' | 'watchlist' | 'dashboard' | 'ranger' | 'nightwatch' | 'system' | 'boundaries' | 'report' | 'me' | 'autopilot';
+export const TAB_IDS: Tab[] = ['scan', 'region', 'watchlist', 'dashboard', 'ranger', 'nightwatch', 'system', 'boundaries', 'report', 'me', 'autopilot'];
 
 export type CitizenView = 'reports' | 'report';
 export type Route = { page: 'landing' } | { page: 'app'; tab: Tab; aoi?: string; region?: string } | { page: 'evidence'; ref: string }

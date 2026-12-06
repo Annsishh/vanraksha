@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Bell, Camera, Eye, FlaskConical, Gavel, LayoutDashboard, Search, Server, Shield, X } from 'lucide-react';
+import { ArrowLeft, Bell, Camera, Eye, FlaskConical, Gavel, LayoutDashboard, Moon, Search, Server, Shield, X } from 'lucide-react';
 import { api, type AlertEvent, type Health } from '../lib/api';
 import { useScanJob } from '../lib/useScanJob';
 import { useLiveConnected, useLiveEvent } from '../lib/live';
@@ -13,6 +13,7 @@ import { RegionView } from '../components/RegionView';
 import { BoundaryView } from '../components/BoundaryView';
 import { SystemView } from '../components/SystemView';
 import { RangerView } from '../components/RangerView';
+import { NightWatchView } from '../components/NightWatchView';
 import { MyReportsView, CitizenButton } from '../components/MyReportsView';
 import { AutopilotView } from '../autopilot/AutopilotView';
 import { OfficerButton } from '../components/Verify';
@@ -27,6 +28,7 @@ const TABS: { id: Tab; label: string; icon: React.ComponentType<{ size?: number 
   { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'ranger', label: 'Rangers', icon: Shield },
+  { id: 'nightwatch', label: 'Night watch', icon: Moon },
   { id: 'system', label: 'System', icon: Server },
   { id: 'boundaries', label: 'Boundaries', icon: Gavel },
   { id: 'report', label: 'Report', icon: Camera },
@@ -74,7 +76,7 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
 
   const kafkaUp = !!health?.kafka?.producer || !!health?.kafka?.scanWorker;
   // Simulator and Autopilot are feature flags, not services: being off is not a fault
-  const features = Object.entries(health?.features ?? {}).filter(([k]) => k !== 'sim' && k !== 'autopilot');
+  const features = Object.entries(health?.features ?? {}).filter(([k]) => k !== 'sim' && k !== 'autopilot' && k !== 'nightwatch');
   const services = health ? [health.redis, kafkaUp, ...features.map(([, v]) => v)] : [];
   const off = features.filter(([, v]) => !v).map(([k]) => FEATURE_LABEL[k] ?? k);
 
@@ -128,6 +130,7 @@ export function AppShell({ tab, aoi, region, navigate }: { tab: Tab; aoi?: strin
             {tab === 'system' && <SystemView />}
             {tab === 'report' && <ReportView onMyReports={() => navigate('#/citizen')} />}
             {tab === 'ranger' && <RangerView onOpen={open} authMode={health?.auth} />}
+            {tab === 'nightwatch' && <NightWatchView authMode={health?.auth} enabled={health?.features?.nightwatch} />}
             {tab === 'me' && <MyReportsView onReport={() => navigate('#/app/report')} onOpen={open} />}
           </motion.div>
         </AnimatePresence>

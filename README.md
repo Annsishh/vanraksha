@@ -101,6 +101,17 @@ Rangers install a phone app (a PWA, so no app store). An officer can send a spot
 
 Plan, phases and how it was verified: [`mobile-app/IMPLEMENTATION_PLAN.md`](mobile-app/IMPLEMENTATION_PLAN.md).
 
+### Night watch: the poaching risk map (`#/app/nightwatch`, officers only)
+
+Satellites can't see a hunter, but they can show where poachers are likely to camp. Night watch scores every 30 m cell of a forest with four rules, and every evening sends the riskiest 1 % to the rangers.
+
+- **Add a forest once:** click a national park or sanctuary (outline from WDPA), draw a box, or press **Use my location** and map 10 × 10 km around you. Big areas are split into 10 × 10 km parts, mapped one at a time by a Kafka worker (about 15–30 s each), and mapped again every month.
+- **Layers (all free):** Copernicus DEM 30 m (valleys, gullies, flat pockets below steep ground; streams traced downhill), Sentinel-2 (canopy from NDVI, open water from NDWI, clearest scene of the last 90 days), ESA WorldCover (natural land, trees, where fields and villages start), OpenStreetMap (roads, tracks, villages; optional, Overpass is often busy).
+- **Points per cell:** gully or low ground +30 · within 300 m of a stream or water +30 · under 70 %+ canopy (trees only) +20 · within 3 km of the forest edge, a road or a village +20. Fields, villages, water and rock are not scored. The points are rules, not a measured probability (there is no patrol history to measure one against).
+- **Tonight's list:** the top 1 % of each forest's cells, grouped into spots with one coordinate each. Ties go to cells near an alert, then 100–500 m from water and 2–5 km from access (the blueprint's camp ranges), then denser canopy. At 18:00 IST it goes to the VanRakshak Telegram group: the top 10 spots with map links, and every spot in a CSV. The dashboard sorts spots nearest to you first, and the phone shows distance and direction from your GPS, offline too.
+- **Alerts:** a NASA FIRMS heat signature at night, on its own (not a spreading fire), within 500 m of a top-1 % cell (checked hourly); a Sentinel-1 radar drop of 3 dB or more since the previous pass of the same orbit, within 100 m of a top-1 % cell (each new pass). Kafka carries them, Redis makes sure each is sent once, and the VanRakshak group gets them at once (3 tries, then every 10 min for 2 h, marked "Sent late").
+- **Privacy:** every Night watch route needs the officer sign-in (the heat map picture and the CSV too). Nothing goes on the public alert feed, the live stream, citizen reports or the chat assistant. Telegram posts go to the VanRakshak group (no separate group, by choice).
+
 ### Demo locations (in the app)
 
 | Place | What it shows |
@@ -243,6 +254,7 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `OFFICER_PIN`, `AUTH_SECRET` | Officer sign-in: deleting, uploading boundaries, verifying alerts | Open mode: anyone can do these (a warning is logged) |
 | `SIM_ENABLED`, `SIM_LAT`, `SIM_LNG` | Forest simulator (`/api/sim/*`, `#/sim`) and its tile | Simulator off |
 | `AUTOPILOT_ENABLED`, `AUTOPILOT_MIN_FOREST`, `AUTOPILOT_MAX_TILES` | Autopilot (whole districts) | On by default; 25% forest, 1500 tiles |
+| `RISKMAP_ENABLED`, `RISKMAP_BRIEF_TIME`, `RISKMAP_TZ_OFFSET_MIN`, `RISKMAP_TOP_SHARE`, `RISKMAP_REFRESH_DAYS`, `RISKMAP_MAX_PARTS`, `RISKMAP_MAX_FORESTS` | Night watch (poaching risk map); tonight's list and alerts go to the VanRakshak group (`TELEGRAM_CHAT_ID`) | On by default; top 1 % at 18:00 India time |
 
 `/api/health` and the header of the app show which of these are active. See `.env.example` for the tuning options (`RESCAN_INTERVAL_HOURS`, `ALERT_GROWTH_PCT`, `MIN_PATCH_SQKM`, `CARBON_TC_PER_HA`, `KAFKA_TOPIC_PREFIX`).
 
@@ -279,6 +291,9 @@ Wait about 10 s after `docker compose up` so Kafka is ready.
 | `POST /api/field/transfer` `{envelope, uploadedBy?}` (officer) | A field check relayed phone-to-phone by QR (airplane mode): fingerprint, device signature, time and GPS checked, replays rejected |
 | `POST /api/field/devices` `{id, publicKey, label}` · `GET /api/field/devices` (officer) | Register a phone's public signing key (EC P-256 JWK); list registered phones |
 | `POST /api/sim/sessions` · `…/:id/events` · `…/:id/pass` · `…/:id/reset` · `GET …/:id/scene/:day.jpg` | Forest simulator (`SIM_ENABLED`, officer) |
+| `GET /api/riskmap` · `GET /api/riskmap/protected?lat&lng` (officer) | Night watch: forests, parts, tonight's spots, alerts (14 days); parks and sanctuaries at a point |
+| `POST /api/riskmap/forests` `{bounds:{south,west,north,east}} \| {protectedArea:{id,lat,lng}}, name?, by?` · `POST …/:id/remap` · `DELETE …/:id` (officer) | Add a forest (its parts go to Kafka), map it again, remove it (kept in Postgres) |
+| `GET /api/riskmap/parts/:id/heatmap.png` · `GET /api/riskmap/forests/:id/spots.csv` (officer) | One part's points as a picture; every spot of tonight's list |
 
 ---
 
@@ -292,10 +307,13 @@ Open data and libraries added for HackBites (the rulebook asks us to tell the ju
 | [postprocessing](https://github.com/pmndrs/postprocessing), [@react-three/postprocessing](https://github.com/pmndrs/react-postprocessing), [N8AO](https://github.com/N8python/n8ao) | Simulator ambient occlusion, glow, SMAA, filmic tone mapping | Zlib / MIT / ISC |
 | [geoBoundaries](https://www.geoboundaries.org) IND ADM2, 2021 (source: [LGD](https://lgdirectory.gov.in) via Pathways Data) | Autopilot district outlines (`backend/data/districts/`, built by `scripts/build_districts.ts`) | ODbL 1.0 |
 | geoBoundaries IND ADM1 (source: [DataMeet](https://github.com/datameet/maps)) | Assigning districts to states | CC BY 2.5 IN |
+| [Natural Earth](https://www.naturalearthdata.com) 1:10m admin-0 countries, India's point of view, v5.1.2 | India's outline on the maps: everything outside India is dimmed, and places outside India are refused (`src/lib/india_border.ts`, built by `scripts/build_india_border.ts`) | Public domain |
 | [ESA WorldCover](https://esa-worldcover.org) 2021 (via Microsoft Planetary Computer) | Autopilot forest mask; cropland filter | CC BY 4.0 |
 | [jsQR](https://github.com/cozmo/jsQR) | Reading animated QR codes with the phone camera (bundled, works offline) | Apache 2.0 |
 
 District boundaries are indicative. They're for choosing what to monitor, not for legal purposes.
+
+The maps cover India only. You can't drag them away from India or zoom out past it. India's outline follows India's official map, including all of Jammu & Kashmir and Ladakh, simplified to about 1 km. It frames the map; it is not a survey boundary. A place within 5 km of the outline still counts as India.
 
 ---
 
@@ -305,6 +323,7 @@ District boundaries are indicative. They're for choosing what to monitor, not fo
 - **Legal verdicts** are only as complete as the boundaries on file. Lease and diversion maps have to be uploaded (they are not open data nationally). Treat a verdict as a lead for an officer, not a legal finding.
 - **Selective logging** (single trees under a closed canopy) is still the hardest case for 10 m imagery.
 - **Tile size.** The YOLO model works best on about 1.28 km tiles, so each watched point covers about 1.6 km².
+- **Night watch points are a starting guess.** The four rules and their thresholds come from the predictive-risk blueprint, not from past finds. The elevation model is a surface model (in thick forest a large clearing can look like a dip), canopy % drops in the leaf-off season, VIIRS often misses small campfires, and radar only sees cleared patches of about half a hectare or more.
 - **Estimates.** CO₂ uses local biomass where available (otherwise the India average) and assumes all lost pixels were forest, so treat it as an upper bound. Flood risk is an indicative heuristic, not a hydrological model.
 - **Production gaps.**
   - Officer sign-in is a single shared PIN, not per-user accounts (officers type their name for the record).

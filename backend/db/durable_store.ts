@@ -33,6 +33,8 @@ const HOOKS: Partial<Record<keyof Store, Hook>> = {
   saveDevice: (a, [d]) => a.enqueue('device', () => a.upsertDevice(d)),
   saveTransferRejection: (a, [r]) => a.enqueue('transfer rejection', () => a.addRejection(r)),
   recordScanMetric: (a, [m]) => a.enqueue('scan metric', () => a.addMetric(m)),
+  saveRiskForest: (a, [f]) => a.enqueue('risk forest', () => a.upsertRiskForest(f)),
+  saveRiskTrigger: (a, [t]) => a.enqueue('risk trigger', () => a.upsertRiskTrigger(t)),
 };
 
 /** Same object, same behaviour, plus a copy of every important write in Postgres. */
@@ -84,11 +86,13 @@ export async function backfill(redis: Store, archive: PgArchive): Promise<CopyRe
   for (const d of await redis.listDevices()) run('device', () => archive.upsertDevice(d));
   for (const r of await redis.listTransferRejections(1000)) run('transfer rejection', () => archive.addRejection(r));
   for (const m of await redis.listScanMetrics(1000)) run('scan metric', () => archive.addMetric(m));
+  for (const f of await redis.listRiskForests()) run('risk forest', () => archive.upsertRiskForest(f));
+  for (const t of await redis.listRiskTriggers()) run('risk trigger', () => archive.upsertRiskTrigger(t));
   await archive.flush();
   return out;
 }
 
-export interface RestoreReport { restored: boolean; reason?: string; watches?: number; alerts?: number; reports?: number }
+export interface RestoreReport { restored: boolean; reason?: string; watches?: number; alerts?: number; reports?: number; riskForests?: number; riskTriggers?: number }
 
 /**
  * If Redis came back EMPTY (container recreated, disk wiped) but Postgres has data,
@@ -97,10 +101,14 @@ export interface RestoreReport { restored: boolean; reason?: string; watches?: n
  * Not restored: region tiles and satellite images (large, re-created by scans).
  */
 export async function restoreIfEmpty(redis: Store, archive: PgArchive): Promise<RestoreReport> {
-  const [watches, alerts, reports] = await Promise.all([redis.listWatches(), redis.listAlerts(1), redis.listReports(1)]);
-  if (watches.length || alerts.length || reports.length) return { restored: false, reason: 'redis has data' };
+  const [watches, alerts, reports, forests, triggers] = await Promise.all([
+    redis.listWatches(), redis.listAlerts(1), redis.listReports(1), redis.listRiskForests(), redis.listRiskTriggers(),
+  ]);
+  if (watches.length || alerts.length || reports.length || forests.length || triggers.length) return { restored: false, reason: 'redis has data' };
   const snap = await archive.snapshot();
-  if (!snap.watches.length && !snap.alerts.length && !snap.reports.length && !snap.users.length) return { restored: false, reason: 'postgres is empty too' };
+  if (!snap.watches.length && !snap.alerts.length && !snap.reports.length && !snap.users.length && !snap.riskForests.length && !snap.riskTriggers.length) {
+    return { restored: false, reason: 'postgres is empty too' };
+  }
 
   for (const w of snap.watches) await redis.saveWatch(w);
   for (const a of snap.areas) await redis.setAreaHistory(a.aoi_id, a);
@@ -116,7 +124,10 @@ export async function restoreIfEmpty(redis: Store, archive: PgArchive): Promise<
   for (const b of snap.boundaries) await redis.saveBoundary(b);
   for (const d of snap.devices) await redis.saveDevice(d);
   for (const r of snap.rejections) await redis.saveTransferRejection(r);
-  return { restored: true, watches: snap.watches.length, alerts: snap.alerts.length, reports: snap.reports.length };
+  // Forests come back with no part states: the next sweep maps them again (grids are never archived)
+  for (const f of snap.riskForests) await redis.saveRiskForest(f);
+  for (const t of snap.riskTriggers) await redis.saveRiskTrigger(t);
+  return { restored: true, watches: snap.watches.length, alerts: snap.alerts.length, reports: snap.reports.length, riskForests: snap.riskForests.length, riskTriggers: snap.riskTriggers.length };
 }
 
 export const DEFAULT_DATABASE_URL = 'postgres://sentree:sentree@127.0.0.1:5433/sentree';

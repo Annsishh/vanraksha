@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import pg from 'pg';
 import { randomBytes } from 'node:crypto';
 import { MemoryStore, type AlertEvent, type CitizenReport, type CitizenUser, type ScanSummary, type Verification, type WatchEntry } from '../backend/store';
+import type { RiskForest, RiskTrigger } from '../backend/riskmap/model';
 import { PgArchive, MAX_PENDING_WRITES, toJson, ts } from '../backend/db/pg_archive';
 import { migrate, migrationFiles, type PoolLike } from '../backend/db/migrate';
 import { backfill, durable, restoreIfEmpty, syncOnStart } from '../backend/db/durable_store';
@@ -20,6 +21,16 @@ const scan = (hoursAgo: number, lost = 0.4): ScanSummary => ({
   at: ago(hoursAgo), sceneDate: null, areas: [1, 1, 1], lostSqKm: lost, trend: 'active_deforestation', priority: 'high', drivers: ['logging'], co2Tonnes: 10, fireCount: 0,
 });
 const user = (id: string, login: string): CitizenUser => ({ id, name: 'A', login, passwordHash: 'h', createdAt: ago(10) });
+const riskForest = (id: string, extra: Partial<RiskForest> = {}): RiskForest => ({
+  id, name: 'Bandipur east', kind: 'box', bbox: { minLng: 76.58, minLat: 11.61, maxLng: 76.68, maxLat: 11.71 },
+  cellDegLng: 0.000275, cellDegLat: 0.00027, parts: [{ id: `${id}_p0_0`, bbox: { minLng: 76.58, minLat: 11.61, maxLng: 76.68, maxLat: 11.71 }, width: 334, height: 334 }],
+  createdAt: ago(10), createdBy: 'Officer Rao', ...extra,
+});
+const riskTrigger = (id: string, hoursAgo = 1, extra: Partial<RiskTrigger> = {}): RiskTrigger => ({
+  id, key: `fire:${id}`, kind: 'night_fire', forestId: 'rf_archive000001', forestName: 'Bandipur east', coords: { lat: 11.65, lng: 76.62 },
+  at: ago(hoursAgo), foundAt: ago(hoursAgo - 0.1), nearest: { lat: 11.651, lng: 76.621, distanceM: 140, points: 100 },
+  fire: { satellites: ['NOAA-20'], detections: 1, confidence: 'n', frpMw: 2.1 }, notice: { state: 'sent', at: ago(hoursAgo - 0.1), attempts: 1 }, ...extra,
+});
 const report = (id: string): CitizenReport => ({
   id, coords: { lat: 15.05, lng: 76.62 }, category: 'logging', note: 'chainsaws', photoMime: 'image/jpeg', createdAt: ago(3), nearbyAois: ['aoi_1'], locationSource: 'device', userId: 'c1',
 });
@@ -93,7 +104,8 @@ describe('durable(): Redis behaviour is unchanged, writes are copied', () => {
     const archive = new PgArchive({ query: vi.fn(async () => ({ rows: [] })), connect: vi.fn() } as any, clock, { warn: () => {} });
     const calls: string[] = [];
     for (const m of ['upsertWatch', 'markWatchRemoved', 'upsertArea', 'addScan', 'upsertLatestArea', 'upsertAlert', 'upsertVerification', 'upsertAck', 'upsertEscalation',
-      'upsertReport', 'upsertUser', 'upsertEvidence', 'upsertRegion', 'upsertBoundary', 'deleteBoundary', 'upsertDevice', 'addRejection', 'addMetric'] as const) {
+      'upsertReport', 'upsertUser', 'upsertEvidence', 'upsertRegion', 'upsertBoundary', 'deleteBoundary', 'upsertDevice', 'addRejection', 'addMetric',
+      'upsertRiskForest', 'upsertRiskTrigger'] as const) {
       (archive as any)[m] = async (...args: any[]) => { calls.push(m + ':' + String(args[0]?.id ?? args[0]?.alertId ?? args[0]?.targetId ?? args[0]?.aoi_id ?? args[0])); };
     }
     return { inner, archive, store: durable(inner, archive), calls };
@@ -112,6 +124,18 @@ describe('durable(): Redis behaviour is unchanged, writes are copied', () => {
     expect(calls).toEqual(['upsertWatch:w1', 'upsertAlert:a1', 'addScan:w1', 'upsertLatestArea:u1', 'upsertVerification:a1', 'upsertReport:r1', 'addMetric:w1']);
     expect((await inner.listAlerts()).map((a) => a.id)).toEqual(['a1']); // Redis got it too
     expect(await inner.getLatestArea('u1', 'w1')).toBe(1.5);
+  });
+
+  it('copies Night watch forests (also when removed) and triggers, but not part states or grids', async () => {
+    const { store, archive, calls } = setup();
+    await store.saveRiskForest(riskForest('rf_archive000001'));
+    await store.saveRiskForest(riskForest('rf_archive000001', { removedAt: ago(0), removedBy: 'Officer Rao' }));
+    await store.saveRiskPart({ id: 'rf_archive000001_p0_0', forestId: 'rf_archive000001', status: 'ready' });
+    await store.setRiskBlob('grid:rf_archive000001_p0_0', 'big');
+    await store.saveRiskTrigger(riskTrigger('trg_archive000001'));
+    await archive.flush();
+    expect(calls).toEqual(['upsertRiskForest:rf_archive000001', 'upsertRiskForest:rf_archive000001', 'upsertRiskTrigger:trg_archive000001']);
+    expect(await store.getRiskForest('rf_archive000001')).toMatchObject({ removedBy: 'Officer Rao' }); // Redis has the latest copy
   });
 
   it('archives the channel results that arrive after the alert went live', async () => {
@@ -289,6 +313,33 @@ describe.skipIf(!reachable)('against a real Postgres (throwaway database)', () =
     expect(await syncOnStart(live, a)).toEqual({ action: 'none', reason: 'redis has data' }); // second start: nothing to do
     await backfill(live, a); // running it again changes nothing
     expect((await a.counts()).alerts).toBe(1);
+  });
+
+  it('keeps Night watch forests and triggers, and restores them to an empty Redis', async () => {
+    await pool.query('TRUNCATE watches, area_records, scans, alerts, verifications, acks, escalations, reports, report_photos, users, evidence, regions, boundaries, devices, transfer_rejections, scan_metrics, latest_areas, risk_forests, risk_triggers');
+    const a = new PgArchive(pool as unknown as PoolLike, clock);
+    const store = durable(new MemoryStore(() => NOW.getTime()), a);
+    await store.saveRiskForest(riskForest('rf_pg00000000001'));
+    await store.saveRiskForest(riskForest('rf_pg0000000gone', { name: 'Old box' }));
+    await store.saveRiskForest(riskForest('rf_pg0000000gone', { name: 'Old box', removedAt: ago(0.5), removedBy: 'Officer Rao' })); // removed: kept, not restored
+    await store.saveRiskTrigger(riskTrigger('trg_pg0000000001', 2));
+    await store.saveRiskTrigger(riskTrigger('trg_pg0000000001', 2)); // redelivered by Kafka
+    await store.saveRiskTrigger(riskTrigger('trg_pg000000radar', 3, { kind: 'radar_drop', fire: undefined, radar: { dropDb: 4.1, cells: 3, areaHa: 0.27, latestDate: '2026-12-04', referenceDate: '2026-11-22', orbit: '63 descending' } }));
+    await store.saveRiskTrigger(riskTrigger('trg_pg00000000old', 40 * 24)); // 40 days: kept in Postgres, not put back in Redis
+    await a.flush();
+    expect(await a.counts()).toMatchObject({ risk_forests: 2, risk_triggers: 3 });
+    const gone = await q('SELECT removed_at, data FROM risk_forests WHERE id=$1', ['rf_pg0000000gone']);
+    expect(gone[0].removed_at).not.toBeNull();
+    expect(gone[0].data.removedBy).toBe('Officer Rao');
+
+    const wiped = new MemoryStore(() => NOW.getTime());
+    const result = await restoreIfEmpty(wiped, new PgArchive(pool as unknown as PoolLike, clock));
+    expect(result).toMatchObject({ restored: true, riskForests: 1, riskTriggers: 2 });
+    expect((await wiped.listRiskForests()).map((f) => f.id)).toEqual(['rf_pg00000000001']);
+    expect((await wiped.listRiskTriggers()).map((t) => t.id)).toEqual(['trg_pg0000000001', 'trg_pg000000radar']); // newest first
+    expect(await wiped.listRiskParts()).toEqual([]); // part states and grids are re-made by the next sweep
+    // A Redis that holds only Night watch records is not empty: never overwritten
+    expect(await restoreIfEmpty(wiped, new PgArchive(pool as unknown as PoolLike, clock))).toEqual({ restored: false, reason: 'redis has data' });
   });
 
   it('cleans up the throwaway database', async () => {
