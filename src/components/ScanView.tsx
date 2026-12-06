@@ -10,6 +10,7 @@ import { timeAgo, fmtHa } from '../lib/format';
 import type { useScanJob } from '../lib/useScanJob';
 import { SCAN_STAGES } from '../../backend/scan_stages';
 import { AutopilotDialog } from '../autopilot/AutopilotDialog';
+import { OUTSIDE_INDIA, inIndia } from '../lib/india';
 
 function parse(text: string): { lat: number; lng: number } | null {
   const parts = text.split(',').map((s) => Number(s.trim()));
@@ -27,7 +28,10 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen, onOpenRegio
 }) {
   const [text, setText] = useState('');
   const [name, setName] = useState('');
-  const coords = parse(text);
+  const typed = parse(text);
+  // The maps cover India only: a typed (or GPS) place outside India can't be scanned from here
+  const outside = typed !== null && !inIndia(typed.lat, typed.lng);
+  const coords = outside ? null : typed;
   const running = job.state.phase === 'running';
   const [elapsed, setElapsed] = useState(0);
   const [you, setYou] = useState<Fix | null>(null);
@@ -71,6 +75,7 @@ export function ScanView({ job, onShare, onManageBoundaries, onOpen, onOpenRegio
               <span className="text-[11px] uppercase tracking-wider text-white/50">Coordinates (lat, lng)</span>
               <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Click the map, or type 12.50, 75.80"
                 className={`input font-mono ${text && !coords ? 'border-red-500/60' : ''}`} />
+              {outside && <span className="block text-[11px] text-amber-300">{OUTSIDE_INDIA}</span>}
             </label>
             <label className="block space-y-1.5">
               <span className="text-[11px] uppercase tracking-wider text-white/50">Name (optional)</span>

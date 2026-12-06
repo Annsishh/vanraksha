@@ -5,6 +5,7 @@ import { useCitizen } from '../lib/citizen';
 import { downloadReceipt } from '../lib/pdf';
 import { api, fieldUrls, type CitizenReport } from '../lib/api';
 import { MapView } from './MapView';
+import { OUTSIDE_INDIA, inIndia } from '../lib/india';
 import { LocateButton } from './LocateButton';
 import type { Fix } from '../lib/geolocate';
 import { Card } from './ui';
@@ -46,9 +47,12 @@ export function ReportView({ onMyReports, showRecent = true }: { onMyReports?: (
   };
 
   const useDevice = (f: Fix) => { setYou(f); setLoc({ lat: f.lat, lng: f.lng, source: 'device' }); };
+  // A photo's GPS tag or the device can be anywhere; reports are for places in India
+  const outside = loc !== null && !inIndia(loc.lat, loc.lng);
 
   const submit = async () => {
     if (!loc) { setStatus({ kind: 'error', msg: 'Add a location: a geotagged photo, your device location, or click the map.' }); return; }
+    if (outside) { setStatus({ kind: 'error', msg: OUTSIDE_INDIA }); return; }
     const form = new FormData();
     form.append('category', category);
     form.append('note', note);
@@ -98,6 +102,7 @@ export function ReportView({ onMyReports, showRecent = true }: { onMyReports?: (
             {loc ? <span className="font-mono text-white/80">{loc.lat.toFixed(5)}, {loc.lng.toFixed(5)} <span className="text-white/45 font-sans">({loc.source === 'exif' ? 'from photo GPS' : loc.source === 'device' ? 'from your device' : 'picked on map'})</span></span>
               : <span className="text-white/50">No location yet</span>}
           </div>
+          {outside && <p className="text-[11px] text-amber-300">{OUTSIDE_INDIA}</p>}
           <LocateButton onFix={useDevice} />
           <div className="flex gap-2">
             <button onClick={submit} disabled={status.kind === 'sending'} className="btn-primary flex-1 justify-center"><Send size={14} /> {status.kind === 'sending' ? 'Sending…' : 'Submit report'}</button>
