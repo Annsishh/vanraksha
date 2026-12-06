@@ -50,8 +50,8 @@ export function assistantRoutes(deps: AssistantDeps): express.Router {
   const router = express.Router();
   const limiter = new RateLimiter(deps.perMinute ?? 12, 60_000);
   const cap = new DailyCap(deps.perDay ?? (Number(process.env.ASSISTANT_DAILY_LIMIT) || 500));
-  const voiceLimiter = new RateLimiter(20, 60_000);
-  const voiceCap = new DailyCap(deps.voicePerDay ?? (Number(process.env.ASSISTANT_VOICE_DAILY_LIMIT) || 300));
+  const voiceLimiter = new RateLimiter(60, 60_000); // replies are spoken sentence by sentence: one request per sentence
+  const voiceCap = new DailyCap(deps.voicePerDay ?? (Number(process.env.ASSISTANT_VOICE_DAILY_LIMIT) || 900));
   const voiceCache = new SpeechCache();
   const voiceInFlight = new Map<string, Promise<Buffer>>();
 

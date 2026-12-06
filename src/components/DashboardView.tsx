@@ -12,7 +12,6 @@ import { Card, CountUp, Empty, LiveBadge, PriorityBadge, Skeleton, Stat } from '
 import { BarList, PartsBar, StackedBars, TrendArea } from './charts';
 import { TestAlert } from './TestAlert';
 import { FieldDispatch } from './FieldDispatch';
-import { AssistantChat } from './AssistantChat';
 import { RejectionTag, VerifyActions } from './Verify';
 
 const PRIORITIES = ['critical', 'high', 'medium', 'low', 'pending'] as const;
@@ -180,7 +179,6 @@ export function DashboardView({ onOpen, onOpenAutopilot }: { onOpen: (aoiId: str
           <TestAlert />
         </Card>
       </div>
-      <AssistantChat onOpenWatch={onOpen} />
     </div>
   );
 }

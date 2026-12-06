@@ -151,8 +151,8 @@ describe('read aloud', () => {
 describe('assistant wiring', () => {
   const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
-  it('is mounted on the dashboard, and in the browser bundle imports no backend runtime code', () => {
-    expect(read('src/components/DashboardView.tsx')).toMatch(/<AssistantChat/);
+  it('floats on every page (mounted at the app root), and in the browser bundle imports no backend runtime code', () => {
+    expect(read('src/App.tsx')).toMatch(/<AssistantChat/);
     for (const f of ['src/lib/assistant.ts', 'src/components/AssistantChat.tsx']) {
       const imports = read(f).split('\n').filter((l) => /^import /.test(l) && /backend\//.test(l));
       expect(imports.filter((l) => !/^import type /.test(l))).toEqual([]);

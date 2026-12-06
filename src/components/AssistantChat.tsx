@@ -104,23 +104,39 @@ export function AssistantChat({ onOpenWatch }: { onOpenWatch?: (aoiId: string) =
     setLoadingVoice(null);
   };
 
-  /** Plays the reply with the server (Gemini) voice. */
+  /**
+   * Plays the reply with the server (Gemini) voice, sentence by sentence: the
+   * first sentence starts playing as soon as it is ready while the next ones
+   * are made in the background (one clip for the whole reply took many seconds).
+   */
   const speakWithServer = async (text: string, index: number, id: number) => {
     if (status?.voice === false) { setSpeaking(null); setNotice(t.noVoice); return; }
+    const chunks = speechChunks(speakableText(text));
+    if (!chunks.length) return;
     setSpeaking(null);
     setLoadingVoice(index);
+    const clips: Promise<Blob>[] = [];
+    const clip = (i: number) => (clips[i] ??= assistantSpeech(chunks[i]));
     try {
-      const clip = await assistantSpeech(speakableText(text));
-      if (playId.current !== id) return;
       const a = getPlayer();
-      if (clipUrl.current) URL.revokeObjectURL(clipUrl.current);
-      clipUrl.current = URL.createObjectURL(clip);
-      a.src = clipUrl.current;
-      a.onended = () => { if (playId.current === id) setSpeaking(null); };
-      a.onerror = () => { if (playId.current === id) { setSpeaking(null); setNotice(t.voiceFailed); } };
-      setLoadingVoice(null);
-      setSpeaking(index);
-      await a.play();
+      for (let i = 0; i < chunks.length; i++) {
+        const next = clip(i);
+        if (i + 1 < chunks.length) void clip(i + 1).catch(() => {}); // make the next sentence while this one plays
+        const blob = await next;
+        if (playId.current !== id) return;
+        if (clipUrl.current) URL.revokeObjectURL(clipUrl.current);
+        clipUrl.current = URL.createObjectURL(blob);
+        a.src = clipUrl.current;
+        setLoadingVoice(null);
+        setSpeaking(index);
+        await new Promise<void>((resolve, reject) => {
+          a.onended = () => resolve();
+          a.onerror = () => reject(new Error('playback'));
+          a.play().catch(reject);
+        });
+        if (playId.current !== id) return;
+      }
+      setSpeaking(null);
     } catch (err) {
       if (playId.current !== id) return;
       setLoadingVoice(null);
