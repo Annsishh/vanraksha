@@ -175,7 +175,7 @@ async function startServer() {
         firms: getFirmsKey() ? async (box) => {
           const r = await getFireDetectionsInBox(box, { days: 2 }, riskHttp);
           if (r.errors.length) console.warn(`[RiskMap] NASA FIRMS: ${r.errors.join('; ')}`);
-          return r.enabled ? r.hotspots : null;
+          return r.enabled ? { hotspots: r.hotspots, errors: r.errors } : null;
         } : null,
       }),
     } : {}),

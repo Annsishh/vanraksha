@@ -131,6 +131,11 @@ describe('radar change near a top-1 % cell', () => {
     const again = await radarCheck(forest, plan, { ...state, radar: r }, { store, radar, publishTrigger: async (c) => { published.push(c); }, topShare: 0.01, now: () => NOW, log: quiet });
     expect(again.latestScene).toBe('S1_new');
     expect(published).toHaveLength(1);
+    // A pass 17 days old is not news: no alert
+    const late = new Date('2026-12-21T04:00:00Z');
+    const stale = await radarCheck(forest, plan, { ...state }, { store, radar, publishTrigger: async (c) => { published.push(c); }, topShare: 0.01, now: () => late, log: quiet });
+    expect(stale.error).toContain('too old');
+    expect(published).toHaveLength(1);
   });
 });
 

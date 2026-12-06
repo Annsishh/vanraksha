@@ -8,7 +8,7 @@ import { decodeGrid, renderHeatmap } from './codec';
 import { csvName, spotsCsv, storedBrief } from './brief';
 import { MIN_BOX_KM, boxSizeKm, planForest, ringsBox } from './plan';
 import { gridKey, rankAndStore, rankingKey, storedRanking } from './rank';
-import { queueParts } from './sweep';
+import { firmsKey, queueParts } from './sweep';
 import type { RiskJob } from './job';
 import { DEMO_PARK, localDate, type Box, type LatLng, type RiskForest, type RiskSettings, type RiskSummary } from './model';
 
@@ -55,9 +55,13 @@ export async function buildRiskSummary(store: Store, settings: RiskSettings, now
       parts: forest.parts.map((p) => ({ ...p, state: states.get(p.id) ?? null })),
       ranking: ranking ? { ...ranking, spots: ranking.spots.slice(0, limit) } : null,
       brief: await storedBrief(store, date, forest.id),
+      firms: await store.getRiskBlob(firmsKey(forest.id)).then((raw) => (raw ? JSON.parse(raw) : null)).catch(() => null),
     };
   }));
-  const triggers = await store.listRiskTriggers(new Date(now.getTime() - TRIGGER_DAYS * 86400e3).toISOString());
+  // Every alert seen OR found in the last 14 days: what went to Telegram must show here too
+  const cut = now.getTime() - TRIGGER_DAYS * 86400e3;
+  const triggers = (await store.listRiskTriggers(new Date(cut - 16 * 86400e3).toISOString()))
+    .filter((t) => Date.parse(t.at) >= cut || Date.parse(t.foundAt) >= cut);
   return { at: now.toISOString(), settings, date, forests: views, triggers: triggers.map((t) => ({ ...t, notice: t.notice ? { ...t.notice, text: undefined } : undefined })) };
 }
 

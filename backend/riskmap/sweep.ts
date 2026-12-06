@@ -1,6 +1,8 @@
 import type { Store } from '../store';
 import type { FireHotspot } from '../sources/firms';
-import { localDate, type Box, type RiskForest, type RiskPartState, type RiskSettings } from './model';
+import { localDate, type Box, type FirmsCheck, type RiskForest, type RiskPartState, type RiskSettings } from './model';
+
+export const firmsKey = (forestId: string) => `firms:${forestId}`;
 import { loadForestParts, rankAndStore, storedRanking } from './rank';
 import { nightFireCandidates, triggerId, type TriggerCandidate } from './triggers';
 import { retryTriggerNotices } from './deliver';
@@ -71,7 +73,7 @@ export async function queueDueParts(deps: { store: Store; settings: Pick<RiskSet
 /** Night heat near the top cells of every forest; publishes new candidates. */
 export async function firmsSweep(deps: {
   store: Store; settings: Pick<RiskSettings, 'topShare'>; now: Date;
-  firms: (box: Box) => Promise<FireHotspot[] | null>;
+  firms: (box: Box) => Promise<{ hotspots: FireHotspot[]; errors: string[] } | null>;
   publishTrigger: (c: TriggerCandidate) => Promise<void>;
   log?: Pick<Console, 'warn' | 'log'>;
 }): Promise<number> {
@@ -79,16 +81,25 @@ export async function firmsSweep(deps: {
   for (const forest of (await deps.store.listRiskForests()).filter((f) => !f.removedAt && !f.demo)) {
     try {
       const b = forest.bbox;
-      const fires = await deps.firms({ minLng: b.minLng - FIRMS_MARGIN_DEG, minLat: b.minLat - FIRMS_MARGIN_DEG, maxLng: b.maxLng + FIRMS_MARGIN_DEG, maxLat: b.maxLat + FIRMS_MARGIN_DEG });
-      if (fires === null) return published; // no FIRMS key: nothing to check anywhere
-      if (!fires.some((f) => (f.daynight ?? '').toUpperCase() === 'N')) continue;
-      const ranked = await rankAndStore(deps.store, forest.id, { topShare: deps.settings.topShare, now: deps.now });
-      if (!ranked) continue;
-      for (const c of nightFireCandidates(forest, ranked.parts, ranked.masks, fires, deps.now)) {
-        if (await deps.store.getRiskTrigger(triggerId(c.key))) continue;
-        await deps.publishTrigger(c);
-        published++;
+      const r = await deps.firms({ minLng: b.minLng - FIRMS_MARGIN_DEG, minLat: b.minLat - FIRMS_MARGIN_DEG, maxLng: b.maxLng + FIRMS_MARGIN_DEG, maxLat: b.maxLat + FIRMS_MARGIN_DEG });
+      if (r === null) return published; // no FIRMS key: nothing to check anywhere
+      const fires = r.hotspots;
+      const night = fires.filter((f) => (f.daynight ?? '').toUpperCase() === 'N');
+      let alerts = 0;
+      if (night.length) {
+        const ranked = await rankAndStore(deps.store, forest.id, { topShare: deps.settings.topShare, now: deps.now });
+        for (const c of ranked ? nightFireCandidates(forest, ranked.parts, ranked.masks, fires, deps.now) : []) {
+          alerts++;
+          if (await deps.store.getRiskTrigger(triggerId(c.key))) continue;
+          await deps.publishTrigger(c);
+          published++;
+        }
       }
+      const check: FirmsCheck = {
+        at: deps.now.toISOString(), detections: fires.length, night: night.length, alerts,
+        ...(r.errors.length && !fires.length ? { error: r.errors[0] } : {}),
+      };
+      await deps.store.setRiskBlob(firmsKey(forest.id), JSON.stringify(check), 7 * 86400);
     } catch (err) {
       (deps.log ?? console).warn(`[RiskMap] Night-heat check of ${forest.name} failed: ${(err as Error).message}`);
     }
@@ -116,7 +127,7 @@ export interface RiskSweepDeps {
   enqueue: (job: RiskJob) => Promise<void>;
   publishTrigger: (c: TriggerCandidate) => Promise<void>;
   /** NASA FIRMS for a box; null when there is no FIRMS key. */
-  firms: ((box: Box) => Promise<FireHotspot[] | null>) | null;
+  firms: ((box: Box) => Promise<{ hotspots: FireHotspot[]; errors: string[] } | null>) | null;
   send: RiskSender | null;
   /** Radar checks on/off (on in production). */
   radar?: boolean;

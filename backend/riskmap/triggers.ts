@@ -39,6 +39,8 @@ export const RADAR_NEAR_TOP_M = 100;
 export const RADAR_MIN_CELLS = 2;
 export const RADAR_MIN_GAP_DAYS = 5;
 export const RADAR_LOOKBACK_DAYS = 30;
+/** A change is only news when the newest pass is at most this old (an old pass once raised "new" alerts). */
+export const RADAR_FRESH_DAYS = 12;
 export const TRIGGER_CLAIM_SECONDS = 30 * 24 * 3600;
 
 export type TriggerCandidate = Omit<RiskTrigger, 'id' | 'foundAt' | 'notice'>;
@@ -161,6 +163,13 @@ export async function radarCheck(forest: RiskForest, plan: RiskPartPlan, state: 
     const pair = pickPassPair(await deps.radar.scenes(centre, new Date(now.getTime() - RADAR_LOOKBACK_DAYS * 86400e3), now));
     if (!pair) return { checkedAt, error: 'No two Sentinel-1 passes from the same orbit in the last 30 days' };
     if (state.radar?.latestScene === pair.latest.id) return { ...state.radar, checkedAt };
+    const ageDays = (now.getTime() - Date.parse(pair.latest.datetime)) / 86400e3;
+    if (ageDays > RADAR_FRESH_DAYS) {
+      return {
+        checkedAt, latestScene: pair.latest.id, latestDate: day(pair.latest.datetime), referenceDate: day(pair.previous.datetime), changes: 0,
+        error: `Newest Sentinel-1 pass is ${Math.round(ageDays)} days old: too old to call a change new`,
+      };
+    }
     const size = { width: plan.width, height: plan.height };
     const [latest, previous] = await Promise.all([deps.radar.backscatter(pair.latest.id, plan.bbox, size), deps.radar.backscatter(pair.previous.id, plan.bbox, size)]);
     const ranked = await rankAndStore(deps.store, forest.id, { topShare: deps.topShare, now });

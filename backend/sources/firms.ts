@@ -130,7 +130,8 @@ export async function getFireDetectionsInBox(
       return parseFirmsCsv(String(res.data), centre, Number.POSITIVE_INFINITY)
         .filter((h) => h.lat >= box.minLat && h.lat <= box.maxLat && h.lng >= box.minLng && h.lng <= box.maxLng);
     } catch (err) {
-      errors.push(`${source}: ${(err as Error).message.slice(0, 120)}`);
+      const said = (err as any)?.response?.data;
+      errors.push(`${source}: ${typeof said === 'string' && said.trim() ? said.trim().slice(0, 120) : (err as Error).message.slice(0, 120)}`);
       return [];
     }
   }));

@@ -407,6 +407,7 @@ function ForestsCard({ className, forests, name, onChange }: { className?: strin
                 </p>
               )}
               {s?.notes?.map((n) => <p key={n} className="text-xs text-amber-200/80">{n}</p>)}
+              {!f.forest.demo && <SatelliteChecks f={f} />}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button className="btn-secondary text-xs py-1" disabled={busy === f.forest.id} onClick={() => void act(f.forest.id, () => api.remapForest(f.forest.id))}><RefreshCw size={12} />Map again</button>
                 <button className="btn-secondary text-xs py-1 text-red-200" disabled={busy === f.forest.id}
@@ -470,5 +471,26 @@ function RulesCard() {
         <li>Canopy % drops in the leaf-off season; streams traced from the terrain are approximate.</li>
       </ul>
     </Card>
+  );
+}
+
+/** The two live satellite checks of a forest, in plain words: what was looked at, when, and what came of it. */
+function SatelliteChecks({ f }: { f: RiskForestView }) {
+  const fc = f.firms;
+  const radar = f.parts.map((p) => p.state?.radar).filter(Boolean).sort((a, b) => (b!.checkedAt ?? '').localeCompare(a!.checkedAt ?? ''))[0];
+  const changes = f.parts.reduce((n, p) => n + (p.state?.radar?.changes ?? 0), 0);
+  return (
+    <div className="text-xs space-y-0.5 pt-1">
+      <p className={fc?.error ? 'text-amber-300' : 'text-white/55'}>
+        <Flame size={11} className="inline align-[-1px] mr-1" style={{ color: TRIGGER_COLOR.night_fire }} />
+        Night heat (NASA FIRMS, hourly):{' '}
+        {!fc ? 'not checked yet' : fc.error ? `NASA refused the check: ${fc.error}` : `checked ${timeAgo(fc.at)} · ${fc.detections} fire pixel(s) in 2 days, ${fc.night} at night, ${fc.alerts} near a top spot`}
+      </p>
+      <p className={radar?.error ? 'text-white/45' : 'text-white/55'}>
+        <Radar size={11} className="inline align-[-1px] mr-1" style={{ color: TRIGGER_COLOR.radar_drop }} />
+        Radar (Sentinel-1, each new pass):{' '}
+        {!radar ? 'not checked yet' : radar.latestDate ? `pass of ${radar.latestDate} vs ${radar.referenceDate} · ${radar.error ? radar.error : `${changes} change(s) near top spots`}` : radar.error}
+      </p>
+    </div>
   );
 }

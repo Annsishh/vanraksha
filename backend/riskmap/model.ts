@@ -181,11 +181,16 @@ export interface RiskSettings {
 
 export interface BriefResult { date: string; forestId: string; state: 'sent' | 'failed'; at: string; spots: number; error?: string }
 
+/** The last NASA FIRMS night-heat check of a forest. */
+export interface FirmsCheck { at: string; detections: number; night: number; alerts: number; error?: string }
+
 export interface RiskForestView {
   forest: RiskForest;
   parts: (RiskPartPlan & { state: RiskPartState | null })[];
   ranking: RiskRanking | null;
   brief: BriefResult | null;
+  /** Last night-heat check (null = not checked yet, or no FIRMS key). */
+  firms?: FirmsCheck | null;
 }
 
 export interface RiskSummary {
